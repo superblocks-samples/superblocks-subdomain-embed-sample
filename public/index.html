@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Superblocks Embedded App</title>
+    <script src="https://prod-cdn.superblocks.com/packages/@superblocksteam/embed@latest/embed.bundle.js"></script>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            padding: 0;
+            margin: 0;
+            overflow: hidden;
+        }
+
+        #superblocks-container {
+            height: 100vh;
+            width: 100vw;
+        }
+
+        .loading {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            font-size: 18px;
+            color: #666;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="superblocks-container">
+        <div class="loading">Loading configuration…</div>
+    </div>
+
+    <script>
+        (function () {
+            function showError(title, message) {
+                const container = document.getElementById('superblocks-container');
+                container.innerHTML =
+                    '<div style="display:flex;align-items:center;justify-content:center;height:100vh;padding:20px;text-align:center;background:#fafafa;">' +
+                    '<div style="background:white;border-radius:8px;border:1px solid #e8e8e8;padding:40px 32px;max-width:520px;width:100%;">' +
+                    '<h1 style="font-size:22px;font-weight:600;color:#1a1a1a;margin:0 0 12px;">' +
+                    escapeHtml(title) +
+                    '</h1>' +
+                    '<p style="font-size:15px;color:#666;line-height:1.5;margin:0 0 24px;">' +
+                    escapeHtml(message) +
+                    '</p>' +
+                    '<button type="button" onclick="window.location.reload()" style="padding:10px 24px;background:#FF3621;color:white;border:none;border-radius:6px;font-size:14px;font-weight:500;cursor:pointer;">Retry</button>' +
+                    '</div></div>';
+            }
+
+            function escapeHtml(s) {
+                return String(s)
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;')
+                    .replace(/"/g, '&quot;');
+            }
+
+            function buildEmbedSrc(config, appId) {
+                var baseUrl = (config.superblocksBaseUrl || 'https://app.superblocks.com').replace(/\/+$/, '');
+                var embedPath = config.embedPath || '/embed/applications';
+                if (baseUrl.indexOf(embedPath) === -1) {
+                    baseUrl = baseUrl + embedPath;
+                }
+                return baseUrl + '/' + appId;
+            }
+
+            /**
+             * @param {string} hostname
+             * @param {string} parentDomain e.g. apps.example.com
+             * @returns {{ slug: string } | { error: string, message: string }}
+             */
+            function resolveSlug(hostname, parentDomain) {
+                var h = hostname.toLowerCase();
+                var p = parentDomain.toLowerCase();
+                if (!p) {
+                    return { error: 'config', message: 'config.json must set parentDomain (e.g. apps.example.com).' };
+                }
+                if (h === p) {
+                    return {
+                        error: 'apex',
+                        message:
+                            'Open an app on a subdomain of ' +
+                            p +
+                            ' (for example https://capex.' +
+                            p +
+                            '/), not the bare parent host.',
+                    };
+                }
+                if (h === 'www.' + p) {
+                    return {
+                        error: 'www',
+                        message:
+                            'The www host is reserved. Use a slug subdomain such as https://capex.' +
+                            p +
+                            '/ instead of www.',
+                    };
+                }
+                var suffix = '.' + p;
+                if (h.length <= suffix.length || h.slice(-suffix.length) !== suffix) {
+                    return {
+                        error: 'domain',
+                        message:
+                            'This page must be served under *.' +
+                            p +
+                            '. Current host: ' +
+                            hostname +
+                            '. Update DNS or config.json parentDomain.',
+                    };
+                }
+                var remainder = h.slice(0, -suffix.length);
+                if (!remainder) {
+                    return { error: 'slug', message: 'Could not determine app slug from hostname.' };
+                }
+                var slug = remainder.split('.')[0];
+                if (slug === 'www') {
+                    return {
+                        error: 'www',
+                        message: 'Subdomain "www" is not used as an app slug. Pick another slug in your hostname.',
+                    };
+                }
+                return { slug: slug };
+            }
+
+            async function fetchJson(path, label) {
+                var res = await fetch(path, { cache: 'no-store' });
+                if (!res.ok) {
+                    throw new Error('Could not load ' + label + ' (' + path + '): HTTP ' + res.status);
+                }
+                return res.json();
+            }
+
+            async function resolveToken(config, slug) {
+                var params = new URLSearchParams(window.location.search);
+                var qp = params.get('token');
+                if (qp) {
+                    console.warn(
+                        '[Superblocks Embed] Using token from URL query (development only). Do not use in production.',
+                    );
+                    return qp;
+                }
+                var endpoint = (config.tokenEndpoint || '').trim();
+                if (!endpoint) {
+                    return null;
+                }
+                var cred = config.tokenEndpointCredentials === 'include' ? 'include' : 'omit';
+                var res = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ slug: slug }),
+                    credentials: cred,
+                });
+                if (!res.ok) {
+                    throw new Error('tokenEndpoint returned HTTP ' + res.status);
+                }
+                var data = await res.json();
+                if (!data || typeof data.token !== 'string') {
+                    throw new Error('tokenEndpoint response must be JSON with a string "token" field.');
+                }
+                return data.token;
+            }
+
+            async function main() {
+                var config;
+                var apps;
+                try {
+                    config = await fetchJson('./config.json', 'config.json');
+                    apps = await fetchJson('./apps.json', 'apps.json');
+                } catch (e) {
+                    console.error(e);
+                    showError(
+                        'Configuration error',
+                        e.message +
+                            ' Copy config.json.example to config.json and apps.json.example to apps.json, then edit values. See README.',
+                    );
+                    return;
+                }
+
+                var host = window.location.hostname;
+                var resolved = resolveSlug(host, config.parentDomain || '');
+                if (resolved.error) {
+                    showError('Wrong address', resolved.message);
+                    return;
+                }
+                var slug = resolved.slug;
+                var appId = apps[slug];
+                if (!appId || typeof appId !== 'string') {
+                    showError(
+                        'Unknown app subdomain',
+                        'No Superblocks application is mapped for slug "' +
+                            slug +
+                            '". Add it to apps.json (see apps.json.example).',
+                    );
+                    return;
+                }
+
+                var embedSrc = buildEmbedSrc(config, appId.trim());
+                console.log('[Superblocks Embed] slug=', slug, 'appId=', appId, 'src=', embedSrc);
+
+                var token = null;
+                try {
+                    token = await resolveToken(config, slug);
+                } catch (te) {
+                    console.error(te);
+                    showError('Token error', te.message || String(te));
+                    return;
+                }
+
+                var container = document.getElementById('superblocks-container');
+                container.innerHTML = '<div class="loading">Loading Superblocks application…</div>';
+
+                var embedConfig = {
+                    src: embedSrc,
+                    onAppLoaded: function () {
+                        console.log('[Superblocks Embed] App loaded');
+                    },
+                    onAuthError: function (event) {
+                        console.error('[Superblocks Embed] Auth error', event);
+                        showError(
+                            'Authentication error',
+                            (event && event.message) || 'Authentication failed. Check your token or embed settings.',
+                        );
+                    },
+                    onNavigation: function (event) {
+                        if (event && event.path) {
+                            console.log('[Superblocks Embed] Route:', event.path);
+                        }
+                    },
+                };
+                if (token) {
+                    embedConfig.token = token;
+                }
+
+                try {
+                    var sbApp = Superblocks.createSuperblocksEmbed(embedConfig);
+                    container.innerHTML = '';
+                    container.appendChild(sbApp);
+                    console.log('[Superblocks Embed] Embed mounted');
+                } catch (err) {
+                    console.error(err);
+                    showError('Initialization error', err.message || String(err));
+                }
+            }
+
+            main();
+        })();
+    </script>
+</body>
+
+</html>

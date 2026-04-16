@@ -1,0 +1,7 @@
+{
+  "parentDomain": "apps.example.com",
+  "superblocksBaseUrl": "https://app.superblocks.com",
+  "embedPath": "/embed/applications",
+  "tokenEndpoint": "",
+  "tokenEndpointCredentials": "omit"
+}
