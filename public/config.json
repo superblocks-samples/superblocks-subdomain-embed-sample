@@ -1,7 +1,7 @@
 {
-  "parentDomain": "apps.local.test",
+  "parentDomain": "apps.sb.test",
   "superblocksBaseUrl": "https://app.superblocks.com",
-  "embedPath": "/embed/applications",
+  "embedPath": "/code-mode/embed/applications",
   "tokenEndpoint": "",
   "tokenEndpointCredentials": "omit"
 }
