@@ -7,11 +7,26 @@
     <title>Superblocks Embedded App</title>
     <script src="https://prod-cdn.superblocks.com/packages/@superblocksteam/embed@latest/embed.bundle.js"></script>
     <style>
+        /* Superblocks brand-aligned tokens (see embed SDK / product UI neutrals + accent) */
+        :root {
+            --sb-accent: #ff3621;
+            --sb-accent-hover: #e6321e;
+            --sb-text: #1f2633;
+            --sb-text-secondary: #6c7689;
+            --sb-surface-page: #f3f4f6;
+            --sb-surface-elevated: #ffffff;
+            --sb-surface-subtle: #f9fafb;
+            --sb-border: #e4e6eb;
+            --sb-spinner-track: #dadfe5;
+        }
+
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             padding: 0;
             margin: 0;
             overflow: hidden;
+            background: var(--sb-surface-page);
+            color: var(--sb-text);
         }
 
         #superblocks-container {
@@ -21,43 +36,176 @@
 
         .loading {
             display: flex;
+            flex-direction: column;
             align-items: center;
             justify-content: center;
+            gap: 16px;
             height: 100vh;
             font-size: 18px;
-            color: #666;
+            color: var(--sb-text-secondary);
+        }
+
+        .loading-spinner {
+            width: 36px;
+            height: 36px;
+            border: 3px solid var(--sb-spinner-track);
+            border-top-color: var(--sb-accent);
+            border-radius: 50%;
+            animation: loading-spin 0.7s linear infinite;
+        }
+
+        @keyframes loading-spin {
+            to {
+                transform: rotate(360deg);
+            }
         }
     </style>
 </head>
 
 <body>
     <div id="superblocks-container">
-        <div class="loading">Loading configuration…</div>
+        <div class="loading">
+            <div class="loading-spinner" aria-hidden="true"></div>
+            <span>Loading configuration…</span>
+        </div>
     </div>
 
     <script>
         (function () {
-            function showError(title, message) {
-                const container = document.getElementById('superblocks-container');
-                container.innerHTML =
-                    '<div style="display:flex;align-items:center;justify-content:center;height:100vh;padding:20px;text-align:center;background:#fafafa;">' +
-                    '<div style="background:white;border-radius:8px;border:1px solid #e8e8e8;padding:40px 32px;max-width:520px;width:100%;">' +
-                    '<h1 style="font-size:22px;font-weight:600;color:#1a1a1a;margin:0 0 12px;">' +
-                    escapeHtml(title) +
-                    '</h1>' +
-                    '<p style="font-size:15px;color:#666;line-height:1.5;margin:0 0 24px;">' +
-                    escapeHtml(message) +
-                    '</p>' +
-                    '<button type="button" onclick="window.location.reload()" style="padding:10px 24px;background:#FF3621;color:white;border:none;border-radius:6px;font-size:14px;font-weight:500;cursor:pointer;">Retry</button>' +
-                    '</div></div>';
-            }
-
             function escapeHtml(s) {
                 return String(s)
                     .replace(/&/g, '&amp;')
                     .replace(/</g, '&lt;')
                     .replace(/>/g, '&gt;')
                     .replace(/"/g, '&quot;');
+            }
+
+            // Same error UI pattern as superblocks-databricks-app/public/embed.html (titles/messages escaped).
+            function showError(title, message) {
+                const container = document.getElementById('superblocks-container');
+                const t = escapeHtml(title);
+                const m = escapeHtml(message);
+                container.innerHTML = `
+                <div style="
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    height: 100vh;
+                    padding: 20px;
+                    text-align: center;
+                    background: var(--sb-surface-page);
+                ">
+                    <div style="
+                        background: var(--sb-surface-elevated);
+                        border-radius: 8px;
+                        border: 1px solid var(--sb-border);
+                        padding: 40px 32px;
+                        max-width: 500px;
+                        width: 100%;
+                    ">
+                        <div style="
+                            font-size: 48px;
+                            margin-bottom: 24px;
+                        ">⚠️</div>
+                        <h1 style="
+                            font-size: 24px;
+                            font-weight: 600;
+                            color: var(--sb-text);
+                            margin-bottom: 12px;
+                        ">${t}</h1>
+                        <p style="
+                            font-size: 15px;
+                            color: var(--sb-text-secondary);
+                            line-height: 1.5;
+                            margin-bottom: 28px;
+                        ">${m}</p>
+                        <button onclick="window.location.reload()" style="
+                            padding: 10px 24px;
+                            background: var(--sb-accent);
+                            color: #fff;
+                            border: none;
+                            border-radius: 6px;
+                            font-size: 14px;
+                            font-weight: 500;
+                            cursor: pointer;
+                            transition: background 0.15s ease, opacity 0.15s ease;
+                        " onmouseover="this.style.background='var(--sb-accent-hover)';this.style.opacity='1'" onmouseout="this.style.background='var(--sb-accent)';this.style.opacity='1'">
+                            Retry
+                        </button>
+                    </div>
+                </div>
+            `;
+            }
+
+            /** Client-side 404 for unmapped subdomain slugs (HTTP status from static hosting is unchanged). */
+            function showNotFound(slug) {
+                document.title = '404 Not Found';
+                const container = document.getElementById('superblocks-container');
+                container.innerHTML = `
+                <div style="
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    min-height: 100vh;
+                    padding: 24px;
+                    text-align: center;
+                    background: var(--sb-surface-page);
+                ">
+                    <div style="
+                        background: var(--sb-surface-elevated);
+                        border-radius: 8px;
+                        border: 1px solid var(--sb-border);
+                        padding: 48px 40px;
+                        max-width: 480px;
+                        width: 100%;
+                    ">
+                        <p style="
+                            margin: 0 0 8px;
+                            font-size: 13px;
+                            font-weight: 600;
+                            letter-spacing: 0.06em;
+                            color: var(--sb-accent);
+                            text-transform: uppercase;
+                        ">Error</p>
+                        <p style="
+                            margin: 0 0 16px;
+                            font-size: 72px;
+                            font-weight: 700;
+                            line-height: 1;
+                            color: var(--sb-accent);
+                        ">404</p>
+                        <h1 style="
+                            margin: 0 0 12px;
+                            font-size: 20px;
+                            font-weight: 600;
+                            color: var(--sb-text);
+                        ">Page not found</h1>
+                        <p style="
+                            margin: 0 0 28px;
+                            font-size: 15px;
+                            color: var(--sb-text-secondary);
+                            line-height: 1.5;
+                        ">No application is configured for this address<span id="sb-404-slug-wrap"></span>.</p>
+                        <button type="button" onclick="window.location.reload()" style="
+                            padding: 10px 24px;
+                            background: var(--sb-accent);
+                            color: #fff;
+                            border: none;
+                            border-radius: 6px;
+                            font-size: 14px;
+                            font-weight: 500;
+                            cursor: pointer;
+                            transition: background 0.15s ease, opacity 0.15s ease;
+                        " onmouseover="this.style.background='var(--sb-accent-hover)';this.style.opacity='1'" onmouseout="this.style.background='var(--sb-accent)';this.style.opacity='1'">
+                            Try again
+                        </button>
+                    </div>
+                </div>
+            `;
+                const wrap = container.querySelector('#sb-404-slug-wrap');
+                if (wrap && slug) {
+                    wrap.textContent = ' (“' + slug + '”)';
+                }
             }
 
             function buildEmbedSrc(config, appId) {
@@ -70,13 +218,41 @@
             }
 
             /**
-             * @param {string} hostname
-             * @param {string} parentDomain e.g. apps.example.com
-             * @returns {{ slug: string } | { error: string, message: string }}
+             * Local static server: hostname is *.localhost — same config.json as production; parent page stays
+             * in a secure context for embed cookies. Use http://<slug>.localhost:<port>/
              */
+            function resolveSlugLocalhost(hostname) {
+                var h = hostname.toLowerCase();
+                var port = window.location.port;
+                var portSeg = port ? ':' + port : '';
+                if (h === 'localhost') {
+                    return {
+                        error: 'apex',
+                        message:
+                            'Open an app at http://<slug>.localhost' +
+                            portSeg +
+                            '/ (for example http://capex.localhost' +
+                            portSeg +
+                            '/), not the bare localhost host.',
+                    };
+                }
+                var remainder = h.slice(0, -'.localhost'.length);
+                if (!remainder) {
+                    return { error: 'slug', message: 'Could not determine app slug from hostname.' };
+                }
+                var slug = remainder.split('.')[0];
+                if (slug === 'www') {
+                    return {
+                        error: 'www',
+                        message: 'Subdomain "www" is not used as an app slug. Pick another slug before .localhost.',
+                    };
+                }
+                return { slug: slug };
+            }
+
             function resolveSlug(hostname, parentDomain) {
                 var h = hostname.toLowerCase();
-                var p = parentDomain.toLowerCase();
+                var p = (parentDomain || '').toLowerCase();
                 if (!p) {
                     return { error: 'config', message: 'config.json must set parentDomain (e.g. apps.example.com).' };
                 }
@@ -145,7 +321,7 @@
                 }
                 var endpoint = (config.tokenEndpoint || '').trim();
                 if (!endpoint) {
-                    return null;
+                    return '';
                 }
                 var cred = config.tokenEndpointCredentials === 'include' ? 'include' : 'omit';
                 var res = await fetch(endpoint, {
@@ -181,27 +357,42 @@
                 }
 
                 var host = window.location.hostname;
-                var resolved = resolveSlug(host, config.parentDomain || '');
+                var h0 = host.toLowerCase();
+                var port = window.location.port;
+                var portSeg = port ? ':' + port : '';
+                var resolved;
+                if (h0 === '127.0.0.1' || h0 === '[::1]') {
+                    resolved = {
+                        error: 'localhost',
+                        message:
+                            'Use http://<slug>.localhost' +
+                            portSeg +
+                            '/ instead of the numeric loopback address so the Superblocks embed can use cookies in a secure context.',
+                    };
+                } else if (h0 !== 'localhost' && h0.endsWith('.localhost')) {
+                    console.log(
+                        '[Superblocks Embed] Local dev host (*.localhost); slug from hostname, parentDomain in config unchanged for production deploy.',
+                    );
+                    resolved = resolveSlugLocalhost(host);
+                } else {
+                    resolved = resolveSlug(host, config.parentDomain || '');
+                }
                 if (resolved.error) {
-                    showError('Wrong address', resolved.message);
+                    var errTitle = 'Wrong address';
+                    if (resolved.error === 'localhost') {
+                        errTitle = 'Use *.localhost for local development';
+                    }
+                    showError(errTitle, resolved.message);
                     return;
                 }
                 var slug = resolved.slug;
                 var appId = apps[slug];
                 if (!appId || typeof appId !== 'string') {
-                    showError(
-                        'Unknown app subdomain',
-                        'No Superblocks application is mapped for slug "' +
-                            slug +
-                            '". Add it to apps.json (see apps.json.example).',
-                    );
+                    showNotFound(slug);
                     return;
                 }
 
-                var embedSrc = buildEmbedSrc(config, appId.trim());
-                console.log('[Superblocks Embed] slug=', slug, 'appId=', appId, 'src=', embedSrc);
-
-                var token = null;
+                var token;
                 try {
                     token = await resolveToken(config, slug);
                 } catch (te) {
@@ -210,39 +401,58 @@
                     return;
                 }
 
+                var embedSrc = buildEmbedSrc(config, appId.trim());
                 var container = document.getElementById('superblocks-container');
-                container.innerHTML = '<div class="loading">Loading Superblocks application…</div>';
+                container.innerHTML =
+                    '<div class="loading">' +
+                    '<div class="loading-spinner" aria-hidden="true"></div>' +
+                    '<span>Loading Superblocks application...</span>' +
+                    '</div>';
 
-                var embedConfig = {
-                    src: embedSrc,
-                    onAppLoaded: function () {
-                        console.log('[Superblocks Embed] App loaded');
-                    },
-                    onAuthError: function (event) {
-                        console.error('[Superblocks Embed] Auth error', event);
-                        showError(
-                            'Authentication error',
-                            (event && event.message) || 'Authentication failed. Check your token or embed settings.',
-                        );
-                    },
-                    onNavigation: function (event) {
-                        if (event && event.path) {
-                            console.log('[Superblocks Embed] Route:', event.path);
-                        }
-                    },
-                };
-                if (token) {
-                    embedConfig.token = token;
-                }
+                // Brief artificial delay so the loader is visible before the embed mounts.
+                await new Promise(function (resolve) {
+                    setTimeout(resolve, 1000);
+                });
+
+                console.log('[Superblocks Embed] Initializing application...');
 
                 try {
-                    var sbApp = Superblocks.createSuperblocksEmbed(embedConfig);
+                    if (typeof Superblocks === 'undefined' || typeof Superblocks.createSuperblocksEmbed !== 'function') {
+                        throw new Error(
+                            'Superblocks embed SDK did not load. Check the Network tab for embed.bundle.js and disable blockers.',
+                        );
+                    }
+
+                    console.log('[Superblocks Embed] App URL:', embedSrc);
+
+                    const sbApp = Superblocks.createSuperblocksEmbed({
+                        src: embedSrc,
+                        onAppLoaded: function (event) {
+                            console.log('[Superblocks Embed] App loaded successfully');
+                        },
+                        onAuthError: function (event) {
+                            console.error(
+                                '[Superblocks Embed] Authentication error:',
+                                event && event.message ? event.message : 'Unknown authentication error',
+                            );
+                            showError(
+                                'Authentication Error',
+                                (event && event.message) ||
+                                    'An authentication error occurred. Please refresh the page and try again.',
+                            );
+                        }
+                    });
+
                     container.innerHTML = '';
                     container.appendChild(sbApp);
-                    console.log('[Superblocks Embed] Embed mounted');
-                } catch (err) {
-                    console.error(err);
-                    showError('Initialization error', err.message || String(err));
+
+                    console.log('[Superblocks Embed] Embed initialized successfully');
+                } catch (error) {
+                    console.error('[Superblocks Embed] Failed to initialize:', error);
+                    showError(
+                        'Initialization Error',
+                        'Failed to load the application. Please refresh the page or contact your administrator if the problem persists.',
+                    );
                 }
             }
 
