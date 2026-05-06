@@ -21,7 +21,7 @@ It fits well when **bookmarkable links per app** and **one shared deployment** m
   ```bash
    npx --yes serve public -l 8080
   ```
-  Open `http://<slug>.localhost:8080/` (same port as `-l`, e.g. `http://capex.localhost:8080/`). If opening a **direct link** to an in-app route (e.g. `/reports/summary?region=us`) returns **404** for the **document** request, run `npx --yes serve -s public -l 8080` instead or see [Troubleshooting](#troubleshooting). To ship the same `public/` folder to **AWS**, follow **[docs/deploy-s3-cloudfront.md](docs/deploy-s3-cloudfront.md)** after local testing.
+  Open `http://<slug>.localhost:8080/` (same port as `-l`, e.g. `http://capex.localhost:8080/`). If opening a **direct link** to an in-app route (e.g. `/reports/summary?region=us`) returns **404** for the **document** request, run `npx --yes serve -s public -l 8080` instead or see [Troubleshooting](#troubleshooting). For **AWS**: first-time infrastructure is in **[docs/deploy-s3-cloudfront.md](docs/deploy-s3-cloudfront.md)**; after that, use [Deploying updates](#deploying-updates-after-setup) under [Production](#production-architecture-s3-cloudfront).
 
 ## Configuration
 
@@ -61,14 +61,26 @@ S3 website hosting alone does not give you **TLS on arbitrary subdomains** from 
 3. **ACM certificate in `us-east-1`** attached to CloudFront for `*.apps.example.com` and optionally `apps.example.com`.
 4. **DNS** pointing `*.apps.example.com` (and apex if needed) at the CloudFront distribution.
 
-**Deploy to AWS:** see **[docs/deploy-s3-cloudfront.md](docs/deploy-s3-cloudfront.md)** for prerequisites, glossary (what S3 / CloudFront / OAC are), **`deploy/.env`** (bucket name, region, CloudFront ids), preparing **`public/`**, creating infrastructure with the AWS CLI, **`aws s3 sync`**, cache invalidation, optional custom domains and SPA error pages, SSO sign-in, updates, and tear-down.
+**First-time AWS setup** (S3 bucket, OAC, CloudFront, bucket policy, DNS, optional custom domain and SPA error responses): **[docs/deploy-s3-cloudfront.md](docs/deploy-s3-cloudfront.md)**. Copy **`deploy/.env.example`** to **`deploy/.env`**, fill in **`BUCKET_NAME`** / **`AWS_REGION`**, then follow the guide until **`DISTRIBUTION_ID`** and **`DISTRIBUTION_DOMAIN`** are saved in **`deploy/.env`**.
 
-After the bucket and distribution exist, each release from the **repository root** is:
+### Deploying updates (after setup)
+
+Do this **whenever** you change files under **`public/`** (including **`config.json`** or **`apps.json`**). You need **`BUCKET_NAME`**, **`DISTRIBUTION_ID`**, and **`AWS_REGION`** in **`deploy/.env`** (see **`deploy/.env.example`**). If you use a named profile, set **`AWS_PROFILE`** there too; for IAM Identity Center / SSO, run **`aws sso login`** when your session has expired.
+
+From the **repository root**:
 
 ```bash
-aws s3 sync public/ "s3://YOUR_BUCKET_NAME/" --delete
-aws cloudfront create-invalidation --distribution-id "YOUR_DISTRIBUTION_ID" --paths "/*"
+cd superblocks-subdomain-embed-sample
+set -a && source deploy/.env && set +a
+aws s3 sync public/ "s3://${BUCKET_NAME}/" --delete
+aws cloudfront create-invalidation \
+  --distribution-id "${DISTRIBUTION_ID}" \
+  --paths "/*"
 ```
+
+**`--delete`** removes S3 objects that no longer exist locally so the bucket mirrors **`public/`**; drop that flag if you intentionally keep extra keys in the bucket. Invalidation usually finishes within a few minutes; hard-refresh or wait if you still see old HTML or JSON.
+
+More detail and troubleshooting: [Part 2 — Deploy and re-deploy the app files](docs/deploy-s3-cloudfront.md#part-2-deploy-and-re-deploy-the-app-files).
 
 ## DNS checklist (provider-agnostic)
 
