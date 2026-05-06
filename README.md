@@ -4,45 +4,38 @@
 
 If you embed **several Superblocks apps** behind your own domain, you may want a **clear URL per app** (for example `https://capex.apps.yourcompany.com` and `https://hr.apps.yourcompany.com`) without spinning up a new static site for every application.
 
-This sample does that with **one page** plus JSON config. The browser takes the **subdomain**, looks up the Superblocks **application ID**, and loads the app with the [Embed SDK](https://prod-cdn.superblocks.com/packages/@superblocksteam/embed@latest/embed.bundle.js). Adding an app is mostly **editing the map** and **DNS**, not a new repo. The README walks through **S3 + CloudFront** so you can use **wildcard TLS** for `*.apps.yourcompany.com`.
+This sample does that with **one page** plus JSON config. The browser takes the **subdomain**, looks up the Superblocks **application ID**, and loads the app with the [Embed SDK](https://prod-cdn.superblocks.com/packages/@superblocksteam/embed@latest/embed.bundle.js). To add an app, you just need to **edit the map** and update **DNS**, not create a new repo/deployment. For **production**, use **S3 + CloudFront**; full **step-by-step AWS CLI** setup (including what each piece does) is in **[docs/deploy-s3-cloudfront.md](docs/deploy-s3-cloudfront.md)**.
 
-It fits well when **bookmarkable links per app** and **one shared deployment** matter. If you only embed **one** app, or your product already uses **path-based routing** (such as `/apps/:id` in a SPA), subdomain routing may be more than you need.
+It fits well when **bookmarkable links per app** and **one shared deployment** matter. If you only embed **one** app, this subdomain routing may be more than you need.
 
 ## Quick start (local)
 
-1. Clone this repository and `cd superblocks-subdomain-embed-sample`.
-2. Copy the app map template, then set real Superblocks application UUIDs:
-
-   ```bash
+1. **Go to the project and copy the example config files.**
+  ```bash
+   cd superblocks-subdomain-embed-sample
+   cp public/config.json.example public/config.json
    cp public/apps.json.example public/apps.json
-   ```
-
-3. Edit `public/config.json`: set **`parentDomain`** to your real production parent (for example `apps.example.com`).
-
-4. Edit `public/apps.json`: map each slug to a Superblocks **application ID** from your workspace.
-
-5. Serve the `public/` directory over HTTP (any static server). Example:
-
-   ```bash
+  ```
+2. **Edit the JSON.** In `public/config.json` set `parentDomain`, `superblocksBaseUrl`, and `embedPath` (see [Configuration](#configuration)). In `public/apps.json` map each slug (subdomain label) to a Superblocks application UUID.
+3. **Serve** `public/` **and open the app**
+  ```bash
    npx --yes serve public -l 8080
-   ```
-
-6. Open **`http://<slug>.localhost:8080/`** (for example `http://capex.localhost:8080/`). Browsers resolve `*.localhost` to loopback.
-
-If something fails, see **[Troubleshooting](#troubleshooting)** below.
-
+  ```
+  Open `http://<slug>.localhost:8080/` (same port as `-l`, e.g. `http://capex.localhost:8080/`). If opening a **direct link** to an in-app route (e.g. `/reports/summary?region=us`) returns **404** for the **document** request, run `npx --yes serve -s public -l 8080` instead or see [Troubleshooting](#troubleshooting). To ship the same `public/` folder to **AWS**, follow **[docs/deploy-s3-cloudfront.md](docs/deploy-s3-cloudfront.md)** after local testing.
 
 ## Configuration
 
 ### `public/config.json`
 
-| Field                      | Description                                                                                                                |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `parentDomain`             | Parent host for production URLs, for example `apps.example.com` (`https://<slug>.<parentDomain>/`). Local **`*.localhost`** URLs do not change this field; slug detection uses the hostname automatically. |
-| `superblocksBaseUrl`       | Superblocks host, typically `https://app.superblocks.com` (or your regional / dedicated URL).                              |
-| `embedPath`                | Usually `/embed/applications` (classic embed) or `/code-mode/embed/applications` for Code Mode apps.                       |
-| `tokenEndpoint`            | Optional HTTPS URL. If set, the shell `POST`s JSON `{ "slug": "<slug>" }` and expects `{ "token": "<jwt>" }`.              |
-| `tokenEndpointCredentials` | `"omit"` (default) or `"include"` if your token API uses cookies on another path.                                          |
+
+| Field                      | Description                                                                                                                                                                                                |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `parentDomain`             | Parent host for production URLs, for example `apps.example.com` (`https://<slug>.<parentDomain>/`). Local `***.localhost`** URLs do not change this field; slug detection uses the hostname automatically. |
+| `superblocksBaseUrl`       | Superblocks host, typically `https://app.superblocks.com` (or your regional / dedicated URL).                                                                                                              |
+| `embedPath`                | Usually `/embed/applications` (classic embed) or `/code-mode/embed/applications` for Code Mode apps.                                                                                                       |
+| `tokenEndpoint`            | Optional HTTPS URL. If set, the shell `POST`s JSON `{ "slug": "<slug>" }` and expects `{ "token": "<jwt>" }`.                                                                                              |
+| `tokenEndpointCredentials` | `"omit"` (default) or `"include"` if your token API uses cookies on another path.                                                                                                                          |
+
 
 ### `public/apps.json`
 
@@ -68,11 +61,13 @@ S3 website hosting alone does not give you **TLS on arbitrary subdomains** from 
 3. **ACM certificate in `us-east-1`** attached to CloudFront for `*.apps.example.com` and optionally `apps.example.com`.
 4. **DNS** pointing `*.apps.example.com` (and apex if needed) at the CloudFront distribution.
 
-Deploy from the repo root (same `config.json` as local, with your real **`parentDomain`**):
+**Deploy to AWS:** see **[docs/deploy-s3-cloudfront.md](docs/deploy-s3-cloudfront.md)** for prerequisites, glossary (what S3 / CloudFront / OAC are), **`deploy/.env`** (bucket name, region, CloudFront ids), preparing **`public/`**, creating infrastructure with the AWS CLI, **`aws s3 sync`**, cache invalidation, optional custom domains and SPA error pages, SSO sign-in, updates, and tear-down.
+
+After the bucket and distribution exist, each release from the **repository root** is:
 
 ```bash
-aws s3 sync public/ s3://YOUR_BUCKET_NAME/ --delete
-aws cloudfront create-invalidation --distribution-id YOUR_DIST_ID --paths "/*"
+aws s3 sync public/ "s3://YOUR_BUCKET_NAME/" --delete
+aws cloudfront create-invalidation --distribution-id "YOUR_DISTRIBUTION_ID" --paths "/*"
 ```
 
 ## DNS checklist (provider-agnostic)
@@ -81,36 +76,14 @@ aws cloudfront create-invalidation --distribution-id YOUR_DIST_ID --paths "/*"
 2. **Wildcard record**: `*.apps.example.com` → your **CloudFront domain** (CNAME to `dxxxx.cloudfront.net`) or, on Route 53, an **Alias A/AAAA** to the distribution.
 3. **Optional apex** `apps.example.com`: same CloudFront target for a small landing page or documentation (your `index.html` already explains “use a slug subdomain” when opened on the bare parent host).
 4. **ACM (us-east-1 only for CloudFront)**: Request a certificate for `*.apps.example.com` (and `apps.example.com` if you use apex). Complete **DNS validation** by adding the CNAME records ACM shows you.
-5. **CloudFront**: Add **Alternate domain names (CNAMEs)** matching the certificate; attach the ACM cert; set **Default root object** to `index.html`; use **S3 origin with OAC**. Optionally map **403/404** to `/index.html` if you add client routes later.
-
-## Optional Terraform
-
-The [`terraform/`](terraform/) directory defines a minimal **private S3 bucket**, **Origin Access Control**, and **CloudFront distribution** wired for static files from `../public/`.
-
-1. Request an **ACM certificate in `us-east-1` (N. Virginia)** for the hostnames you will put on CloudFront (for example `*.apps.example.com` and, if needed, `apps.example.com` as a separate SAN). Complete DNS validation.
-2. From `terraform/`:
-
-```bash
- terraform init
- cp terraform.tfvars.example terraform.tfvars
- # Edit terraform.tfvars: set acm_certificate_arn and cloudfront_aliases
- terraform apply
-```
-
-3. From the **repository root** (parent of `terraform/`), sync the site and invalidate the cache:
-
-```bash
- aws s3 sync public/ "s3://$(terraform -chdir=terraform output -raw s3_bucket_id)/" --delete
- aws cloudfront create-invalidation --distribution-id "$(terraform -chdir=terraform output -raw cloudfront_distribution_id)" --paths "/*"
-```
-
-Commit the generated `[.terraform.lock.hcl](terraform/.terraform.lock.hcl)` so teammates resolve the same provider versions. Do not commit `terraform.tfvars` (it may contain account-specific values).
+5. **CloudFront**: Add **Alternate domain names (CNAMEs)** matching the certificate; attach the ACM cert; set **Default root object** to `index.html`; use **S3 origin with OAC**. Optionally map **403/404** to `/index.html` if you add client routes later. Step-by-step for attach + SPA responses is in **[docs/deploy-s3-cloudfront.md](docs/deploy-s3-cloudfront.md)**.
 
 ## Behavior notes
 
 - Opening `https://apps.example.com/` (apex of `parentDomain`) shows a message: use a slug subdomain.
 - Opening `https://www.apps.example.com/` is rejected the same way (`www` is not an app slug).
 - Unknown / unmapped slug → a **client-side 404** page (the static file may still return HTTP 200 unless you add an edge rule for real 404 status codes).
+- **URL sync**: The **parent** address bar uses **pathname + query** only (no `/#/`). The iframe **`src`** is `…/applications/<appId>` plus the same **pathname + in-app query** as the parent (for example `…/1234/page1`). Host-driven navigation uses **`navigate_to`** with that same path shape. **`onNavigation`** payloads may still put client routes in the URL **hash**; the shell reads **hash** first, then falls back to pathname/tail parsing, and strips known embed URL prefixes when needed. Internal iframe params (`embed_id`, `embed_mode`) are not copied to the parent. **`?token=`** is parent-only: it stays on the parent URL when present but is **not** part of the in-app route string. A legacy **`#/…`** hash in the parent URL is **replaced once** with a pathname on load (still requires SPA fallback on the server).
 
 ## Troubleshooting
 
@@ -118,22 +91,22 @@ Commit the generated `[.terraform.lock.hcl](terraform/.terraform.lock.hcl)` so t
 
 Usually the static server is **not running**, the URL uses the **wrong port** (for example omitting **`:8080`** when `serve` was started with `-l 8080`), or a **firewall** blocks the port. Confirm the process is listening and the URL matches the **host and port** you configured.
 
+### HTTP 404 when opening a link to an in-app route
+
+A **bookmark or refresh** on a URL like `/some/nested/path` (whatever routes your multi-page Superblocks app uses) issues a normal **GET** for that path on **your** static host. If there is no real file there and no **SPA fallback** to `index.html`, the browser gets **404 before any JavaScript runs**—that is a hosting issue, not the Superblocks embed SDK. Locally: run **`serve`** from **`superblocks-subdomain-embed-sample`** with **`public/serve.json`** present (see quick start) or use **`serve -s public`**. In production, map **403/404 → `/index.html`** at CloudFront ([docs/deploy-s3-cloudfront.md](docs/deploy-s3-cloudfront.md) Part 4). Confirm **`/config.json`** and **`/apps.json`** return **200** (the shell uses **root-relative** URLs so they still resolve when the address bar shows an in-app path, not only `/`).
+
 ### Shell loads but the Superblocks app looks blank
 
-1. **Console**: Find **`[Superblocks Embed] src=`**, open that URL in a new tab — it should load your app context (not 404). After the embed mounts, look for a log line about **`iframe src`** (document request). If it never appears, the SDK did not create an iframe, often because **`src`** is invalid (see the next item).
-
+1. **Console**: Find **`[Superblocks Embed] App URL:`** in the log, open that URL in a new tab — it should load your app context (not 404). After the embed mounts, confirm the iframe **document** request in the Network tab. If it never appears, the SDK did not create an iframe, often because **`src`** is invalid (see the next item).
 2. **Network**: The embedded app loads as a **document** navigation to your Superblocks host, not a **Fetch/XHR**. In DevTools, set the filter to **All** (not only **Fetch/XHR**), then search for your Superblocks host. If there is no document request, check the console for **`src is not a valid superblocks embed url`**. Valid embed URLs include **`/embed/applications/`** in the path; **Code Mode** uses **`/code-mode/embed/applications/…`**.
-
 3. **HTTP errors (4xx/5xx)** on the iframe document usually mean a wrong **`embedPath`** or **application ID**, or the **parent origin** is not listed under allowed embedding origins in Superblocks.
-
 4. **Authentication**: Many apps need a **JWT**. This sample supports a **`?token=`** query parameter for quick tests and **`tokenEndpoint`** in `public/config.json` to fetch a token at runtime. Without a valid token, the iframe can stay empty even when the shell shows no JavaScript error.
-
 5. **`embedPath` in `public/config.json`**: Use **`/code-mode/embed/applications`** for Code Mode apps and **`/embed/applications`** for classic apps.
-
 6. **Hostname / slug resolution**: For typical local testing, use **`http://<slug>.localhost:<port>/`**. If you open the shell on **`127.0.0.1`** or **`[::1]`**, the page warns you to switch to **`*.localhost`** (cookies and embed behavior often require it). In production, use **`https://<slug>.<parentDomain>/`**. A **wrong address** message means the hostname does not match **`*.parentDomain`** — update **`parentDomain`** or browse the URL shape your deployment expects.
 
 ## References
 
+- [Deploy to Amazon S3 + CloudFront](docs/deploy-s3-cloudfront.md) (AWS CLI walkthrough for this sample)
 - [Embedded applications](https://docs.superblocks.com/hosting/embedded-apps/overview)
 - [Embedded app quickstart](https://docs.superblocks.com/hosting/embedded-apps/quickstart)
 - [Authenticating embedded users](https://docs.superblocks.com/hosting/embedded-apps/authentication)

@@ -218,6 +218,205 @@
             }
 
             /**
+             * Append the in-app path as a normal URL path after the application id (e.g. `…/1234/page1`),
+             * matching the parent pathname + app query (no `/#/…` hash router segment in `src`).
+             */
+            function appRouteToSuperblocksIframePathSuffix(appRoute) {
+                var r = sanitizeRouteForParentUrl(appRoute || '/');
+                if (!r || r === '/') {
+                    return '';
+                }
+                return r;
+            }
+
+            function buildSuperblocksEmbedSrc(embedBase, appRoute) {
+                return embedBase + appRouteToSuperblocksIframePathSuffix(appRoute);
+            }
+
+            /** Map tail or path from Superblocks (often `/#/…`) back to a parent pathname route. */
+            function embedRouteToParentPathnameRoute(routeOrTail) {
+                if (!routeOrTail || routeOrTail === '/') {
+                    return '/';
+                }
+                var s = String(routeOrTail);
+                if (s.indexOf('/#/') === 0) {
+                    s = '/' + s.slice('/#/'.length);
+                } else if (s.indexOf('#/') === 0) {
+                    s = '/' + s.slice('#/'.length);
+                }
+                return sanitizeRouteForParentUrl(s);
+            }
+
+            /** Parent URL query keys kept when syncing app path (e.g. dev JWT); not sent as part of embed `navigate_to` route. */
+            var PRESERVED_URL_QUERY_KEYS = ['token'];
+
+            /**
+             * Superblocks iframe may report routes with internal query params; those must not be copied
+             * into the parent page URL.
+             */
+            function stripEmbedInternalSearchParams(search) {
+                if (!search || search === '?') {
+                    return '';
+                }
+                var q = search.charAt(0) === '?' ? search.slice(1) : search;
+                var params = new URLSearchParams(q);
+                params.delete('embed_id');
+                params.delete('embed_mode');
+                var out = params.toString();
+                return out ? '?' + out : '';
+            }
+
+            function stripPreservedSearchParams(search) {
+                if (!search || search === '?') {
+                    return '';
+                }
+                var q = search.charAt(0) === '?' ? search.slice(1) : search;
+                var params = new URLSearchParams(q);
+                for (var i = 0; i < PRESERVED_URL_QUERY_KEYS.length; i++) {
+                    params.delete(PRESERVED_URL_QUERY_KEYS[i]);
+                }
+                var out = params.toString();
+                return out ? '?' + out : '';
+            }
+
+            /** Path + app query for the browser bar (no embed_id / embed_mode). */
+            function sanitizeRouteForParentUrl(route) {
+                if (!route || route === '/') {
+                    return '/';
+                }
+                var qIdx = route.indexOf('?');
+                var pathPart = qIdx === -1 ? route : route.slice(0, qIdx);
+                var searchPart = qIdx === -1 ? '' : route.slice(qIdx);
+                if (!pathPart || pathPart.charAt(0) !== '/') {
+                    pathPart = '/' + String(pathPart || '').replace(/^\/+/, '');
+                }
+                var cleanSearch = stripEmbedInternalSearchParams(searchPart);
+                if (pathPart === '/' && !cleanSearch) {
+                    return '/';
+                }
+                return pathPart + cleanSearch;
+            }
+
+            /** App path + query for the embed (pathname + search, minus preserved parent-only params). */
+            function getEmbedAppRouteFromLocation() {
+                var path = window.location.pathname || '/';
+                if (path.charAt(0) !== '/') {
+                    path = '/' + path;
+                }
+                var search = stripPreservedSearchParams(window.location.search || '');
+                var combined = path + search;
+                return sanitizeRouteForParentUrl(combined);
+            }
+
+            /** Full browser URL path+search: app route + preserved keys (e.g. `?token=`). No hash / no `/#/`. */
+            function buildFullBrowserPathFromAppRoute(sanitizedAppRoute) {
+                var app = sanitizedAppRoute || '/';
+                var qIdx = app.indexOf('?');
+                var appPath = qIdx === -1 ? app : app.slice(0, qIdx);
+                var appSearchRaw = qIdx === -1 ? '' : app.slice(qIdx + 1);
+                var merged = new URLSearchParams(appSearchRaw);
+                var cur = new URLSearchParams(window.location.search || '');
+                for (var j = 0; j < PRESERVED_URL_QUERY_KEYS.length; j++) {
+                    var key = PRESERVED_URL_QUERY_KEYS[j];
+                    if (cur.has(key) && !merged.has(key)) {
+                        merged.set(key, cur.get(key));
+                    }
+                }
+                var qs = merged.toString();
+                return appPath + (qs ? '?' + qs : '');
+            }
+
+            /** If the address still uses a legacy `#/...` app route, move it to pathname (needs SPA-style static hosting). */
+            function migrateLegacyHashToPathnameUrl() {
+                var hash = window.location.hash;
+                if (!hash || hash === '#' || hash === '#/') {
+                    return;
+                }
+                var raw = hash.slice(1);
+                var normalized = raw.charAt(0) === '/' ? raw : '/' + raw;
+                var appRoute = sanitizeRouteForParentUrl(normalized);
+                var next = buildFullBrowserPathFromAppRoute(appRoute);
+                window.history.replaceState(window.history.state || null, '', next);
+            }
+
+            function urlWithoutHash(href) {
+                var i = String(href).indexOf('#');
+                return i === -1 ? href : href.slice(0, i);
+            }
+
+            /**
+             * Resolve embed NavigationEvent to a parent pathname route.
+             * Superblocks often puts client routes in the URL **hash** (`.../uuid#/…` or `.../uuid/#/…`);
+             * the URL string may not repeat that segment in pathname, so prefer `hash` when present.
+             */
+            function getRouteFromNavigationEvent(embedRootUrl, event) {
+                if (!event) {
+                    return embedRouteToParentPathnameRoute('/');
+                }
+                var root = String(embedRootUrl || '').replace(/\/+$/, '');
+                var candidates = [];
+                if (typeof event.url === 'string') {
+                    candidates.push(event.url);
+                }
+                if (typeof event.href === 'string') {
+                    candidates.push(event.href);
+                }
+                for (var i = 0; i < candidates.length; i++) {
+                    var raw = candidates[i];
+                    if (!raw) {
+                        continue;
+                    }
+                    try {
+                        var u = new URL(raw, window.location.origin);
+                        var stem = urlWithoutHash(u.href);
+                        if (stem.indexOf(root) !== 0) {
+                            continue;
+                        }
+                        if (u.hash && u.hash.length > 1) {
+                            var h = u.hash.slice(1);
+                            var fromHash = h.charAt(0) === '/' ? h : '/' + h;
+                            return embedRouteToParentPathnameRoute(fromHash);
+                        }
+                        var tail = stem.slice(root.length);
+                        if (!tail) {
+                            return embedRouteToParentPathnameRoute('/');
+                        }
+                        var merged = tail.charAt(0) === '/' ? tail : '/' + tail;
+                        return embedRouteToParentPathnameRoute(merged + (u.search || ''));
+                    } catch (e1) {
+                        /* relative or invalid — fall through to string tail */
+                        if (raw.indexOf(root) === 0) {
+                            var after = raw.slice(root.length);
+                            var hashIdx = after.indexOf('#');
+                            if (hashIdx !== -1) {
+                                var frag = after.slice(hashIdx + 1);
+                                var fh = frag.charAt(0) === '/' ? frag : '/' + frag;
+                                return embedRouteToParentPathnameRoute(fh);
+                            }
+                            var m2 = after.charAt(0) === '/' ? after : '/' + after;
+                            return embedRouteToParentPathnameRoute(m2);
+                        }
+                    }
+                }
+                if (typeof event.pathname === 'string' && event.pathname.length) {
+                    var pn = event.pathname.charAt(0) === '/' ? event.pathname : '/' + event.pathname;
+                    var ps = typeof event.search === 'string' ? event.search : '';
+                    var combinedPn = pn + ps;
+                    var absRe = /\/(?:code-mode\/)?embed\/applications\/[a-f0-9-]{36}(\/[^?#]*)?(\?[^#]*)?$/i;
+                    var absM = combinedPn.match(absRe);
+                    if (absM && absM[1]) {
+                        return embedRouteToParentPathnameRoute(absM[1] + (absM[2] || ''));
+                    }
+                    return embedRouteToParentPathnameRoute(combinedPn);
+                }
+                if (typeof event.path === 'string' && event.path.length) {
+                    var pt = event.path.charAt(0) === '/' ? event.path : '/' + event.path;
+                    return embedRouteToParentPathnameRoute(pt);
+                }
+                return embedRouteToParentPathnameRoute('/');
+            }
+
+            /**
              * Local static server: hostname is *.localhost — same config.json as production; parent page stays
              * in a secure context for embed cookies. Use http://<slug>.localhost:<port>/
              */
@@ -344,8 +543,8 @@
                 var config;
                 var apps;
                 try {
-                    config = await fetchJson('./config.json', 'config.json');
-                    apps = await fetchJson('./apps.json', 'apps.json');
+                    config = await fetchJson('/config.json', 'config.json');
+                    apps = await fetchJson('/apps.json', 'apps.json');
                 } catch (e) {
                     console.error(e);
                     showError(
@@ -401,7 +600,11 @@
                     return;
                 }
 
-                var embedSrc = buildEmbedSrc(config, appId.trim());
+                migrateLegacyHashToPathnameUrl();
+
+                var embedBase = buildEmbedSrc(config, appId.trim());
+                var initialAppRoute = getEmbedAppRouteFromLocation();
+                var embedSrc = buildSuperblocksEmbedSrc(embedBase, initialAppRoute);
                 var container = document.getElementById('superblocks-container');
                 container.innerHTML =
                     '<div class="loading">' +
@@ -425,10 +628,51 @@
 
                     console.log('[Superblocks Embed] App URL:', embedSrc);
 
-                    const sbApp = Superblocks.createSuperblocksEmbed({
+                    var syncingFromBrowser = false;
+                    var sbApp;
+
+                    function notifyEmbedNavigate(route) {
+                        if (!sbApp || typeof sbApp.trigger !== 'function') {
+                            return;
+                        }
+                        syncingFromBrowser = true;
+                        try {
+                            var r = route || '/';
+                            /* Same path shape as in `src` after the app id: pathname + app search. */
+                            sbApp.trigger('navigate_to', { route: !r || r === '/' ? '/' : r });
+                        } catch (e) {
+                            console.warn('[Superblocks Embed] navigate_to failed:', e);
+                        }
+                        window.setTimeout(function () {
+                            syncingFromBrowser = false;
+                        }, 50);
+                    }
+
+                    function onBrowserRouteChanged() {
+                        notifyEmbedNavigate(getEmbedAppRouteFromLocation());
+                    }
+
+                    var embedOpts = {
                         src: embedSrc,
-                        onAppLoaded: function (event) {
+                        onAppLoaded: function () {
                             console.log('[Superblocks Embed] App loaded successfully');
+                            /* Do not navigate_to here: `src` already includes the path from the current URL. */
+                        },
+                        onNavigation: function (event) {
+                            if (syncingFromBrowser) {
+                                return;
+                            }
+                            var route = getRouteFromNavigationEvent(embedBase, event);
+                            var fromLocation = getEmbedAppRouteFromLocation();
+                            if (fromLocation === route) {
+                                return;
+                            }
+                            window.history.pushState(
+                                { sbEmbed: 1 },
+                                '',
+                                buildFullBrowserPathFromAppRoute(route),
+                            );
+                            console.log('[Superblocks Embed] Parent URL synced to app route:', route);
                         },
                         onAuthError: function (event) {
                             console.error(
@@ -440,8 +684,15 @@
                                 (event && event.message) ||
                                     'An authentication error occurred. Please refresh the page and try again.',
                             );
-                        }
-                    });
+                        },
+                    };
+                    if (token) {
+                        embedOpts.token = token;
+                    }
+
+                    sbApp = Superblocks.createSuperblocksEmbed(embedOpts);
+
+                    window.addEventListener('popstate', onBrowserRouteChanged);
 
                     container.innerHTML = '';
                     container.appendChild(sbApp);
