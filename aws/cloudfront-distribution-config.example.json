@@ -1,6 +1,6 @@
 {
   "CallerReference": "REPLACEME_CALLER_REFERENCE",
-  "Comment": "Superblocks subdomain embed shell — see docs/deploy-s3-cloudfront.md Step 1.6 for each REPLACEME_* value",
+  "Comment": "Superblocks subdomain embed shell",
   "DefaultRootObject": "index.html",
   "Origins": {
     "Quantity": 1,
@@ -35,7 +35,9 @@
   "IsIPV6Enabled": true,
   "Restrictions": {
     "GeoRestriction": {
-      "RestrictionType": "none"
+      "RestrictionType": "none",
+      "Quantity": 0,
+      "Items": []
     }
   },
   "ViewerCertificate": {

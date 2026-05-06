@@ -216,7 +216,7 @@ You should see something like `my-bucket.s3.us-east-1.amazonaws.com`.
 
    | Token in JSON | What to put there | Where you get the value |
    | ------------- | ----------------- | ------------------------ |
-   | **`REPLACEME_CALLER_REFERENCE`** | Any **string that has never been used** for a `create-distribution` call in this AWS account (AWS uses it for idempotency). | Below: **`CALLER_REF`** from `date` + `openssl rand`. |
+   | **`REPLACEME_CALLER_REFERENCE`** | Any **string that has never been used** for a `create-distribution` call in this AWS account (AWS uses it for idempotency). | The **`sed`** blocks below set **`CALLER_REF="$(date +%s)-$(openssl rand -hex 4)"`**: Unix epoch seconds, a hyphen, then 8 random hex digits — together a unique value for this run. |
    | **`REPLACEME_ORIGIN_ID`** (appears **twice**: `Origins.Items[0].Id` and `DefaultCacheBehavior.TargetOriginId`) | The same **origin id** string in both places. | Shell / **`deploy/.env`**: **`ORIGIN_ID`** (default `S3-${BUCKET_NAME}`). |
    | **`REPLACEME_S3_ORIGIN_DOMAIN`** | The S3 **virtual-hosted–style** hostname for your bucket (no `https://`). | Shell / **`deploy/.env`**: **`S3_ORIGIN_DOMAIN`** (e.g. `my-bucket.s3.us-east-1.amazonaws.com`). |
    | **`REPLACEME_CLOUDFRONT_OAC_ID`** | The **Origin Access Control id** returned by AWS. | Shell / **`deploy/.env`**: **`OAC_ID`** from Step 1.4. |
@@ -257,7 +257,7 @@ You should see something like `my-bucket.s3.us-east-1.amazonaws.com`.
 
    You want only the **OK** line.
 
-**What this JSON does (short):** one S3 origin with your OAC id, default root object `index.html`, HTTPS redirect for viewers, IPv6 on, and the AWS-managed **CachingOptimized** cache policy (`CachePolicyId` in the file). The first distribution uses the **default CloudFront certificate** (`*.cloudfront.net`). Custom domains come in [Part 3](#part-3-optional-custom-domain-and-wildcard-tls).
+**What this JSON does (short):** one S3 origin with your OAC id, default root object `index.html`, HTTPS redirect for viewers, IPv6 on, and the AWS-managed **CachingOptimized** cache policy (`CachePolicyId` in the file). The first distribution uses the **default CloudFront certificate** (`*.cloudfront.net`). Custom domains come in [Part 3](#part-3-custom-domain-wildcard-tls-and-subdomain-routing).
 
 ---
 
@@ -386,7 +386,7 @@ aws cloudfront create-invalidation \
 ### Step 2.3: Open the site
 
 1. In a browser, open **`https://${DISTRIBUTION_DOMAIN}/`** (reload **`deploy/.env`** first if you opened a new terminal: **`set -a && source deploy/.env && set +a`**). Use **https**, not http (CloudFront redirects HTTP to HTTPS).
-2. You should see the embed shell (loading state, then Superblocks or an error message if config/token is wrong).
+2. **What you should see on `xxxx.cloudfront.net`:** the page loads from CloudFront, but the shell then checks the **browser hostname** against **`parentDomain`** in **`public/config.json`** (for example `apps.example.com`). The distribution domain **`dxxxx.cloudfront.net`** does **not** end with that parent host (it is not of the form **`{slug}.apps.example.com`**), so you typically get a **domain mismatch** message — that is **expected** until you complete [Part 3](#part-3-custom-domain-wildcard-tls-and-subdomain-routing). Step 2.3 is mainly to confirm **TLS, CloudFront → S3, and `index.html`/`config.json`**; it does **not** prove slug routing yet.
 3. **Quick object check** (optional):
   ```bash
    curl -sI "https://${DISTRIBUTION_DOMAIN}/config.json" | head -5
@@ -395,11 +395,11 @@ aws cloudfront create-invalidation \
 
 ---
 
-## Part 3: Optional custom domain and wildcard TLS
+## Part 3: Custom domain, wildcard TLS, and subdomain routing
 
-Skip this if the default **`xxxx.cloudfront.net`** hostname is enough for testing.
+**You need this part** for URLs like **`https://capex.apps.example.com/`** (one hostname per app slug). The default **`xxxx.cloudfront.net`** host has **no** `slug` in front of your configured **`parentDomain`**, so the shell cannot resolve an app the same way it does on **`http://<slug>.localhost`** during local dev.
 
-**Goal:** URLs like `https://capex.apps.example.com/` with a valid certificate for `*.apps.example.com`.
+**Goal:** TLS and DNS so URLs like **`https://capex.apps.example.com/`** (first DNS label = slug, rest = **`parentDomain`**) hit this distribution, with **`parentDomain`** in **`public/config.json`** matching that zone (e.g. `apps.example.com`).
 
 1. **Request an ACM certificate** in the **`us-east-1`** region (CloudFront requirement), for example:
   - `*.apps.example.com`  
@@ -490,6 +490,7 @@ Order matters: CloudFront must be **disabled and deleted** (or at least removed 
 | Blank page, but `index.html` loads | Browser console; **`config.json`** / **`apps.json`** URLs (must be root-relative **`/config.json`** — this sample already does that); Superblocks allowlist for your **parent origin**. |
 | Old content after upload | Run **invalidation** for **`/*`**; wait a few minutes. |
 | Deep link 404 | [Part 4](#part-4-optional-deep-links-and-client-side-routes-spa). |
+| **`DNS_PROBE_FINISHED_NXDOMAIN`** for a URL like **`https://capex.dxxxx.cloudfront.net/`** | **`parentDomain`** must **not** be the CloudFront distribution domain. AWS DNS only exposes **`https://dxxxx.cloudfront.net/`** for your distribution — **not** **`*.dxxxx.cloudfront.net`**, so any **`{slug}.dxxxx.cloudfront.net`** name **does not resolve**. Use a hostname **you** own (e.g. **`apps.example.com`**), complete **[Part 3](#part-3-custom-domain-wildcard-tls-and-subdomain-routing)** (ACM, alternate domain names, wildcard DNS), then open **`https://capex.apps.example.com/`**. |
 
 
 ---
