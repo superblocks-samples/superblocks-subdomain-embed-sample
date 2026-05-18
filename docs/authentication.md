@@ -44,7 +44,7 @@ sequenceDiagram
 
 ### Without authentication
 
-Leave **`auth.enabled`** as **`false`** and **`tokenEndpoint`** empty to load the embed without a Superblocks JWT (only if your apps allow it). You can still pass a dev JWT with **`?token=`** on the URL.
+Leave **`auth.enabled`** as **`false`** to load the embed without OIDC or a token exchange call (the shell does not call **`tokenEndpoint`** when auth is off, even if the URL is set). You can still pass a dev JWT with **`?token=`** on the URL.
 
 ## Redirect URIs (all providers)
 

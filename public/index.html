@@ -705,13 +705,17 @@
                     );
                     return qp;
                 }
+                var auth = config.auth;
+                if (!auth || auth.enabled !== true) {
+                    return '';
+                }
+
                 var endpoint = (config.tokenEndpoint || '').trim();
                 if (!endpoint) {
                     return '';
                 }
 
-                var auth = config.auth;
-                if (auth && auth.enabled === true && !idpTokens) {
+                if (!idpTokens) {
                     throw new Error('IdP session is required when auth.enabled is true.');
                 }
 
