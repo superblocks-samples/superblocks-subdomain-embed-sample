@@ -32,6 +32,33 @@
         #superblocks-container {
             height: 100vh;
             width: 100vw;
+            position: relative;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* Loading / error shells stay flex-centered; embed host fills the viewport. */
+        #superblocks-container>.loading {
+            flex: 1;
+            width: 100%;
+            min-height: 100vh;
+        }
+
+        /* Embed host + iframe must fill the viewport or the app loads invisibly (0×0). */
+        #superblocks-container> :not(.loading) {
+            flex: 1;
+            width: 100%;
+            height: 100%;
+            min-height: 100vh;
+            display: block;
+        }
+
+        #superblocks-container iframe {
+            width: 100% !important;
+            height: 100% !important;
+            min-height: 100vh;
+            border: none !important;
+            display: block;
         }
 
         .loading {
@@ -231,6 +258,44 @@
 
             function buildSuperblocksEmbedSrc(embedBase, appRoute) {
                 return embedBase + appRouteToSuperblocksIframePathSuffix(appRoute);
+            }
+
+            function ensureEmbedFillsContainer(embedEl) {
+                if (!embedEl || !embedEl.style) {
+                    return;
+                }
+                embedEl.style.display = 'block';
+                embedEl.style.width = '100%';
+                embedEl.style.height = '100%';
+                embedEl.style.minHeight = '100vh';
+                embedEl.style.flex = '1';
+
+                function styleIframe(iframe) {
+                    iframe.style.width = '100%';
+                    iframe.style.height = '100%';
+                    iframe.style.minHeight = '100vh';
+                    iframe.style.border = 'none';
+                    iframe.style.display = 'block';
+                    iframe.addEventListener('load', function () {
+                        console.log('[Superblocks Embed] Iframe document loaded:', iframe.src);
+                    });
+                }
+
+                var iframe = embedEl.querySelector && embedEl.querySelector('iframe');
+                if (iframe) {
+                    styleIframe(iframe);
+                    return;
+                }
+                if (typeof MutationObserver !== 'undefined') {
+                    var obs = new MutationObserver(function () {
+                        var f = embedEl.querySelector('iframe');
+                        if (f) {
+                            styleIframe(f);
+                            obs.disconnect();
+                        }
+                    });
+                    obs.observe(embedEl, { childList: true, subtree: true });
+                }
             }
 
             /** Map tail or path from Superblocks (often `/#/…`) back to a parent pathname route. */
@@ -509,7 +574,129 @@
                 return res.json();
             }
 
-            async function resolveToken(config, slug) {
+            /**
+             * OIDC redirect_uri must match the exact URL for this visit (including app slug subdomain).
+             * Wildcards belong in the IdP admin console only, not in the value sent to the OIDC library.
+             */
+            function normalizeOidcRedirectPath(pathname) {
+                var path = pathname || '/';
+                if (!path.startsWith('/')) {
+                    path = '/' + path;
+                }
+                if (path === '/index.html' || path.endsWith('/index.html')) {
+                    path = path.slice(0, -'index.html'.length) || '/';
+                }
+                return path;
+            }
+
+            function buildAuthRedirectUri(auth, slug, parentDomain) {
+                var configured = (auth && auth.redirectUri && String(auth.redirectUri).trim()) || '';
+                if (configured.indexOf('{slug}') !== -1) {
+                    var fromTemplate = configured.replace(/\{slug\}/g, slug);
+                    if (parentDomain && fromTemplate.indexOf('{parentDomain}') !== -1) {
+                        fromTemplate = fromTemplate.replace(/\{parentDomain\}/g, parentDomain);
+                    }
+                    return fromTemplate;
+                }
+                if (configured && configured.indexOf('*') === -1) {
+                    return configured;
+                }
+                if (configured && configured.indexOf('*') !== -1) {
+                    console.warn(
+                        '[Superblocks Embed] auth.redirectUri contains * (IdP console only). Using this page URL for OIDC redirect_uri.',
+                    );
+                }
+                var path = normalizeOidcRedirectPath(window.location.pathname);
+                return window.location.origin + path;
+            }
+
+            function logKeycloakRedirectUriHint(redirectUri, slug) {
+                var host = window.location.hostname.toLowerCase();
+                if (!host.endsWith('.localhost') && host !== 'localhost') {
+                    return;
+                }
+                var port = window.location.port || '8080';
+                var exactPattern = 'http://' + slug + '.localhost:' + port + '/*';
+                console.info(
+                    '[Superblocks Embed] OIDC redirect_uri:',
+                    redirectUri,
+                    '\nRegister in Keycloak (embed-shell → Valid redirect URIs) — host wildcards like http://*.localhost:' +
+                    port +
+                    '/* are not supported; add exact entries per slug, e.g.',
+                    exactPattern,
+                    'and',
+                    'http://' + slug + '.localhost:' + port + '/',
+                );
+            }
+
+            /**
+             * Optional OIDC sign-in (Okta, Auth0, Keycloak) before calling tokenEndpoint.
+             * Uses oidc-client-ts loaded on demand when config.auth.enabled is true.
+             */
+            async function ensureIdpSession(auth, slug, parentDomain) {
+                if (!auth || auth.enabled !== true) {
+                    return null;
+                }
+                if (!auth.clientId || !auth.issuer) {
+                    throw new Error('config.auth must include clientId and issuer when enabled is true.');
+                }
+
+                var oidc = await import('https://cdn.jsdelivr.net/npm/oidc-client-ts@3.1.0/+esm');
+                var UserManager = oidc.UserManager;
+
+                var redirectUri = buildAuthRedirectUri(auth, slug, parentDomain || '');
+                if ((auth.provider || '').toLowerCase() === 'keycloak') {
+                    logKeycloakRedirectUriHint(redirectUri, slug);
+                }
+                var scopes = auth.scopes;
+                var scopeStr = Array.isArray(scopes)
+                    ? scopes.join(' ')
+                    : scopes && String(scopes).trim()
+                        ? String(scopes).trim()
+                        : 'openid profile email';
+
+                var settings = {
+                    authority: String(auth.issuer).replace(/\/$/, ''),
+                    client_id: auth.clientId,
+                    redirect_uri: redirectUri,
+                    response_type: 'code',
+                    scope: scopeStr,
+                    automaticSilentRenew: true,
+                    loadUserInfo: true,
+                };
+                var provider = (auth.provider || 'oidc').toLowerCase();
+                if (auth.audience && provider !== 'keycloak') {
+                    settings.extraQueryParams = { audience: auth.audience };
+                }
+
+                var userManager = new UserManager(settings);
+                var search = window.location.search;
+                if (search.indexOf('code=') !== -1 || search.indexOf('state=') !== -1) {
+                    await userManager.signinRedirectCallback();
+                    window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
+                }
+
+                var user = await userManager.getUser();
+                if (!user || user.expired) {
+                    if (auth.autoLogin === false) {
+                        throw new Error('Sign in required. Set auth.autoLogin to true or sign in at your IdP.');
+                    }
+                    await userManager.signinRedirect();
+                    return null;
+                }
+
+                console.log(
+                    '[Superblocks Embed] OIDC session active (provider:',
+                    auth.provider || 'oidc',
+                    ')',
+                );
+                return {
+                    accessToken: user.access_token,
+                    idToken: user.id_token,
+                };
+            }
+
+            async function resolveToken(config, slug, idpTokens) {
                 var params = new URLSearchParams(window.location.search);
                 var qp = params.get('token');
                 if (qp) {
@@ -522,21 +709,71 @@
                 if (!endpoint) {
                     return '';
                 }
+
+                var auth = config.auth;
+                if (auth && auth.enabled === true && !idpTokens) {
+                    throw new Error('IdP session is required when auth.enabled is true.');
+                }
+
+                var headers = { 'Content-Type': 'application/json' };
+                var body = { slug: slug };
+                if (idpTokens && idpTokens.accessToken) {
+                    headers.Authorization = 'Bearer ' + idpTokens.accessToken;
+                    if (idpTokens.idToken) {
+                        body.id_token = idpTokens.idToken;
+                    }
+                }
+
                 var cred = config.tokenEndpointCredentials === 'include' ? 'include' : 'omit';
                 var res = await fetch(endpoint, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ slug: slug }),
+                    headers: headers,
+                    body: JSON.stringify(body),
                     credentials: cred,
                 });
                 if (!res.ok) {
-                    throw new Error('tokenEndpoint returned HTTP ' + res.status);
+                    var errText = '';
+                    try {
+                        var errJson = await res.json();
+                        errText = errJson.message || errJson.error || JSON.stringify(errJson);
+                    } catch (e) {
+                        errText = await res.text();
+                    }
+                    throw new Error(
+                        'tokenEndpoint returned HTTP ' + res.status + (errText ? ': ' + errText : ''),
+                    );
                 }
                 var data = await res.json();
-                if (!data || typeof data.token !== 'string') {
-                    throw new Error('tokenEndpoint response must be JSON with a string "token" field.');
+                var token = extractEmbedTokenFromExchangeResponse(data);
+                if (typeof token !== 'string' || !token) {
+                    console.error(
+                        '[Superblocks Embed] tokenEndpoint JSON keys:',
+                        data ? Object.keys(data) : '(empty)',
+                        data,
+                    );
+                    throw new Error(
+                        'tokenEndpoint response must include a string "access_token" field.',
+                    );
                 }
-                return data.token;
+                console.log(
+                    '[Superblocks Embed] Received Superblocks embed JWT from tokenEndpoint (' +
+                    token.length +
+                    ' chars)',
+                );
+                return token;
+            }
+
+            function extractEmbedTokenFromExchangeResponse(data) {
+                if (!data || typeof data !== 'object') {
+                    return '';
+                }
+                if (typeof data.access_token === 'string' && data.access_token) {
+                    return data.access_token;
+                }
+                if (data.data && typeof data.data === 'object' && typeof data.data.access_token === 'string') {
+                    return data.data.access_token;
+                }
+                return '';
             }
 
             async function main() {
@@ -550,7 +787,15 @@
                     showError(
                         'Configuration error',
                         e.message +
-                            ' Copy config.json.example to config.json and apps.json.example to apps.json, then edit values. See README.',
+                        ' Copy config.json.example to config.json and apps.json.example to apps.json, then edit values. See README.',
+                    );
+                    return;
+                }
+
+                if (config.auth && config.auth.enabled === true && !(config.tokenEndpoint || '').trim()) {
+                    showError(
+                        'Configuration error',
+                        'When auth.enabled is true, set tokenEndpoint to your Lambda AuthEndpoint URL. See docs/authentication.md.',
                     );
                     return;
                 }
@@ -591,13 +836,30 @@
                     return;
                 }
 
-                var token;
+                var idpTokens = null;
                 try {
-                    token = await resolveToken(config, slug);
+                    idpTokens = await ensureIdpSession(
+                        config.auth,
+                        slug,
+                        config.parentDomain || '',
+                    );
+                    if (idpTokens === null && config.auth && config.auth.enabled === true) {
+                        return;
+                    }
+                } catch (authErr) {
+                    console.error('[Superblocks Embed] IdP sign-in failed:', authErr);
+                }
+
+                var token = '';
+                try {
+                    token = await resolveToken(config, slug, idpTokens);
                 } catch (te) {
-                    console.error(te);
-                    showError('Token error', te.message || String(te));
-                    return;
+                    console.error('[Superblocks Embed] Token exchange failed:', te);
+                    if (config.auth && config.auth.enabled === true) {
+                        console.error(
+                            '[Superblocks Embed] No embed token — check Network → POST /oauth2/token (not OPTIONS). Response should include access_token.',
+                        );
+                    }
                 }
 
                 migrateLegacyHashToPathnameUrl();
@@ -627,6 +889,17 @@
                     }
 
                     console.log('[Superblocks Embed] App URL:', embedSrc);
+                    if (config.auth && config.auth.enabled === true && !token) {
+                        console.error(
+                            '[Superblocks Embed] Auth is enabled but no embed JWT was obtained — the iframe will likely stay blank. Check POST /oauth2/token in Network.',
+                        );
+                    } else if (token) {
+                        console.log(
+                            '[Superblocks Embed] Mounting embed with token (' + token.length + ' chars)',
+                        );
+                    } else {
+                        console.log('[Superblocks Embed] Mounting embed without token');
+                    }
 
                     var syncingFromBrowser = false;
                     var sbApp;
@@ -655,8 +928,17 @@
                     var embedOpts = {
                         src: embedSrc,
                         onAppLoaded: function () {
-                            console.log('[Superblocks Embed] App loaded successfully');
+                            console.log(
+                                '[Superblocks Embed] onAppLoaded — SDK reports ready (if the page is still blank, open the iframe URL in Network or check allowed embedding origins in Superblocks).',
+                            );
+                            ensureEmbedFillsContainer(sbApp);
                             /* Do not navigate_to here: `src` already includes the path from the current URL. */
+                        },
+                        onAuthError: function (event) {
+                            console.error(
+                                '[Superblocks Embed] Authentication error (shown inside embed UI):',
+                                event && event.message ? event.message : event,
+                            );
                         },
                         onNavigation: function (event) {
                             if (syncingFromBrowser) {
@@ -674,17 +956,6 @@
                             );
                             console.log('[Superblocks Embed] Parent URL synced to app route:', route);
                         },
-                        onAuthError: function (event) {
-                            console.error(
-                                '[Superblocks Embed] Authentication error:',
-                                event && event.message ? event.message : 'Unknown authentication error',
-                            );
-                            showError(
-                                'Authentication Error',
-                                (event && event.message) ||
-                                    'An authentication error occurred. Please refresh the page and try again.',
-                            );
-                        },
                     };
                     if (token) {
                         embedOpts.token = token;
@@ -696,8 +967,13 @@
 
                     container.innerHTML = '';
                     container.appendChild(sbApp);
+                    ensureEmbedFillsContainer(sbApp);
 
-                    console.log('[Superblocks Embed] Embed initialized successfully');
+                    console.log(
+                        '[Superblocks Embed] Embed host mounted (tag:',
+                        sbApp && sbApp.tagName ? sbApp.tagName : typeof sbApp,
+                        ')',
+                    );
                 } catch (error) {
                     console.error('[Superblocks Embed] Failed to initialize:', error);
                     showError(

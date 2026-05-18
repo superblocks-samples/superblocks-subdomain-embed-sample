@@ -10,32 +10,90 @@ It fits well when **bookmarkable links per app** and **one shared deployment** m
 
 ## Quick start (local)
 
-1. **Go to the project and copy the example config files.**
-  ```bash
-   cd superblocks-subdomain-embed-sample
+From the **repository root** (`superblocks-subdomain-embed-sample/`):
+
+1. **Copy the example config files.**
+
+   ```bash
    cp public/config.json.example public/config.json
    cp public/apps.json.example public/apps.json
-  ```
+   ```
+
 2. **Edit the JSON.** In `public/config.json` set `parentDomain`, `superblocksBaseUrl`, and `embedPath` (see [Configuration](#configuration)). In `public/apps.json` map each slug (subdomain label) to a Superblocks application UUID.
-3. **Serve** `public/` **and open the app**
-  ```bash
-   npx --yes serve public -l 8080
-  ```
-  Open `http://<slug>.localhost:8080/` (same port as `-l`, e.g. `http://capex.localhost:8080/`). If opening a **direct link** to an in-app route (e.g. `/reports/summary?region=us`) returns **404** for the **document** request, run `npx --yes serve -s public -l 8080` instead or see [Troubleshooting](#troubleshooting). For **AWS**: first-time infrastructure is in **[docs/deploy-s3-cloudfront.md](docs/deploy-s3-cloudfront.md)**; after that, use [Deploying updates](#deploying-updates-after-setup) under [Production](#production-architecture-s3-cloudfront).
+
+3. **Start the static shell** and open an app:
+
+   ```bash
+   npm run start:static
+   ```
+
+   Open `http://<slug>.localhost:8080/` (e.g. `http://capex.localhost:8080/`). Use a **slug** from `apps.json`, not `127.0.0.1`.
+
+   **npm scripts** (defined in `package.json`):
+
+   | Command                | What it runs                                                                                          |
+   | ---------------------- | ----------------------------------------------------------------------------------------------------- |
+   | `npm run start:static` | Static site on port **8080** (`public/`)                                                              |
+   | `npm run start:lambda` | Token exchange API on port **3001** (`lambda/local-api.js`; requires `cd lambda && npm install` once) |
+   | `npm start`            | Both of the above (for OIDC auth testing)                                                             |
+
+   If a **direct link** to an in-app route (e.g. `/reports/summary`) returns **404** for the document request, use SPA fallback: `npx --yes serve -s public -l 8080` instead of `start:static`, or see [Troubleshooting](#troubleshooting).
+
+   **With OIDC + Lambda:** set **`"tokenEndpoint": "http://localhost:3001/oauth2/token"`** in `public/config.json`, enable **`auth`**, copy and edit `lambda/env.local.json`, then run **`npm start`**. See [Optional authentication](#optional-authentication-lambda--oidc) and, for local Keycloak, **[docs/keycloak-local.md](docs/keycloak-local.md)**.
+
+   **AWS:** first-time infrastructure is in **[docs/deploy-s3-cloudfront.md](docs/deploy-s3-cloudfront.md)**; ongoing uploads use [Deploying updates](#deploying-updates-after-setup) under [Production](#production-architecture-s3-cloudfront).
 
 ## Configuration
 
 ### `public/config.json`
 
+| Field                      | Description                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `parentDomain`             | Parent host for production URLs, for example `apps.example.com` (`https://<slug>.<parentDomain>/`). Must be a DNS name **you** publish (wildcard + CloudFront alternate domain names — see deploy guide); **do not** set this to **`xxxx.cloudfront.net`** — subdomains like **`slug.dxxxx.cloudfront.net`** are not valid DNS names on AWS. Local `***.localhost`\*\* URLs do not change this field; slug detection uses the hostname automatically. |
+| `superblocksBaseUrl`       | Superblocks host, typically `https://app.superblocks.com` (or your regional / dedicated URL).                                                                                                                                                                                                                                                                                                                                                         |
+| `embedPath`                | Usually `/embed/applications` (classic embed) or `/code-mode/embed/applications` for Code Mode apps.                                                                                                                                                                                                                                                                                                                                                  |
+| `tokenEndpoint`            | Token exchange URL. **Local dev** (with `npm run start:lambda` or `npm start`): `http://localhost:3001/oauth2/token`. **Production:** SAM output **`AuthEndpoint`** after deploy (see [deploy-lambda.md](docs/deploy-lambda.md)). Leave **`""`** when auth is off. With **`auth.enabled`**, the shell `POST`s `{ "slug", "id_token" }` and `Authorization: Bearer <IdP access token>`; expects `{ "access_token" }`.                                  |
+| `tokenEndpointCredentials` | `"omit"` (default) or `"include"` if your token API uses cookies on another path.                                                                                                                                                                                                                                                                                                                                                                     |
+| `auth`                     | Optional OIDC settings when using the Lambda: **`enabled`**, **`provider`** (`okta` \| `auth0` \| `keycloak`), **`clientId`**, **`issuer`**, **`audience`**, **`scopes`**, **`redirectUri`** (empty = current slug URL; see [authentication.md](docs/authentication.md)), **`autoLogin`**. Copy from **`public/config.json.example`**.                                                                                                                |
 
-| Field                      | Description                                                                                                                                                                                                |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `parentDomain`             | Parent host for production URLs, for example `apps.example.com` (`https://<slug>.<parentDomain>/`). Must be a DNS name **you** publish (wildcard + CloudFront alternate domain names — see deploy guide); **do not** set this to **`xxxx.cloudfront.net`** — subdomains like **`slug.dxxxx.cloudfront.net`** are not valid DNS names on AWS. Local `***.localhost`** URLs do not change this field; slug detection uses the hostname automatically. |
-| `superblocksBaseUrl`       | Superblocks host, typically `https://app.superblocks.com` (or your regional / dedicated URL).                                                                                                              |
-| `embedPath`                | Usually `/embed/applications` (classic embed) or `/code-mode/embed/applications` for Code Mode apps.                                                                                                       |
-| `tokenEndpoint`            | Optional HTTPS URL. If set, the shell `POST`s JSON `{ "slug": "<slug>" }` and expects `{ "token": "<jwt>" }`.                                                                                              |
-| `tokenEndpointCredentials` | `"omit"` (default) or `"include"` if your token API uses cookies on another path.                                                                                                                          |
+### Optional authentication (Lambda + OIDC)
 
+To require sign-in before the embed loads:
+
+1. Register a **SPA** in **Okta**, **Auth0**, or **Keycloak** — **[docs/authentication.md](docs/authentication.md)**.
+2. Deploy the token Lambda — **[docs/deploy-lambda.md](docs/deploy-lambda.md)**.
+3. Set **`tokenEndpoint`** and **`auth.enabled: true`** in **`public/config.json`** (issuer/audience must match the Lambda parameters).
+
+**Local dev** (after [Quick start](#quick-start-local) steps 1–2):
+
+In **`public/config.json`**, point **`tokenEndpoint`** at the local token API (port **3001**, path **`/oauth2/token`**):
+
+```json
+"tokenEndpoint": "http://localhost:3001/oauth2/token",
+"auth": {
+  "enabled": true,
+  "provider": "okta",
+  "clientId": "0oaXXXXXXXXXXXXXXX",
+  "issuer": "https://dev-12345.okta.com/oauth2/default",
+  "audience": "api://default",
+  "scopes": ["openid", "profile", "email"],
+  "redirectUri": "",
+  "autoLogin": true
+}
+```
+
+Then:
+
+```bash
+cp lambda/env.local.json.example lambda/env.local.json
+# edit auth.* in public/config.json and OIDC_* / SUPERBLOCKS_* in lambda/env.local.json
+cd lambda && npm install   # first time only
+cd .. && npm start
+```
+
+`npm start` runs **`start:static`** (port 8080) and **`start:lambda`** (port 3001) together. Open **`http://<slug>.localhost:8080/`** (not `127.0.0.1`). The shell redirects to your IdP, then calls the token exchange, then mounts the embed. If **`POST /oauth2/token`** returns **502**, stop **`npm start`** and restart — the default server is **`local-api.js`**, not SAM (see [deploy-lambda.md](docs/deploy-lambda.md#local-troubleshooting)).
+
+Without auth, leave **`auth.enabled`** false and **`tokenEndpoint`** empty (or use **`?token=`** for quick tests — dev only).
 
 ### `public/apps.json`
 
@@ -109,7 +167,7 @@ A **bookmark or refresh** on a URL like `/some/nested/path` (whatever routes you
 
 ### Shell loads but the Superblocks app looks blank
 
-1. **Console**: Find **`[Superblocks Embed] App URL:`** in the log, open that URL in a new tab — it should load your app context (not 404). After the embed mounts, confirm the iframe **document** request in the Network tab. If it never appears, the SDK did not create an iframe, often because **`src`** is invalid (see the next item).
+1. **Console**: **`onAppLoaded` only means the SDK is ready** — the iframe can still be empty (0×0 size, missing JWT, or blocked origin). Look for **`Mounting embed with token`**, **`Iframe document loaded`**, and any **`Authentication error`**. Find **`[Superblocks Embed] App URL:`**, open that URL in a new tab — it should load your app context (not 404). After the embed mounts, confirm the iframe **document** request in the Network tab (filter **Doc**, not only Fetch/XHR). If it never appears, the SDK did not create an iframe, often because **`src`** is invalid (see the next item).
 2. **Network**: The embedded app loads as a **document** navigation to your Superblocks host, not a **Fetch/XHR**. In DevTools, set the filter to **All** (not only **Fetch/XHR**), then search for your Superblocks host. If there is no document request, check the console for **`src is not a valid superblocks embed url`**. Valid embed URLs include **`/embed/applications/`** in the path; **Code Mode** uses **`/code-mode/embed/applications/…`**.
 3. **HTTP errors (4xx/5xx)** on the iframe document usually mean a wrong **`embedPath`** or **application ID**, or the **parent origin** is not listed under allowed embedding origins in Superblocks.
 4. **Authentication**: Many apps need a **JWT**. This sample supports a **`?token=`** query parameter for quick tests and **`tokenEndpoint`** in `public/config.json` to fetch a token at runtime. Without a valid token, the iframe can stay empty even when the shell shows no JavaScript error.
@@ -119,8 +177,10 @@ A **bookmark or refresh** on a URL like `/some/nested/path` (whatever routes you
 ## References
 
 - [Deploy to Amazon S3 + CloudFront](docs/deploy-s3-cloudfront.md) (AWS CLI walkthrough for this sample)
+- [Authentication (Okta, Auth0, Keycloak)](docs/authentication.md)
+- [Deploy token exchange Lambda](docs/deploy-lambda.md)
+- [Local Keycloak (optional, for testing)](docs/keycloak-local.md)
 - [Embedded applications](https://docs.superblocks.com/hosting/embedded-apps/overview)
 - [Embedded app quickstart](https://docs.superblocks.com/hosting/embedded-apps/quickstart)
 - [Authenticating embedded users](https://docs.superblocks.com/hosting/embedded-apps/authentication)
 - [Interactive embedding](https://docs.superblocks.com/hosting/embedded-apps/interactivity)
-

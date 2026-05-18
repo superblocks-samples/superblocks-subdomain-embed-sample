@@ -1,5 +1,12 @@
 # Environment-specific slug → app ID map (copy from apps.json.example)
 public/apps.json
+public/config.json
 
 # Deploy settings (copy from deploy/.env.example)
 deploy/.env
+
+# Lambda (SAM)
+lambda/node_modules/
+lambda/.aws-sam/
+lambda/samconfig.toml
+lambda/env.local.json

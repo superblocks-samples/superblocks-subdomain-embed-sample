@@ -1,0 +1,21 @@
+{
+  "name": "superblocks-subdomain-token-exchange",
+  "version": "1.0.0",
+  "private": true,
+  "main": "handler.js",
+  "scripts": {
+    "start:local": "node local-api.js",
+    "sam:build": "sam build",
+    "sam:local": "env -u AWS_PROFILE AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local AWS_SESSION_TOKEN=local AWS_DEFAULT_REGION=us-east-1 sam local start-api --env-vars env.local.json --port 3001",
+    "sam:invoke": "env -u AWS_PROFILE AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local AWS_SESSION_TOKEN=local AWS_DEFAULT_REGION=us-east-1 sam local invoke TokenExchangeFunction --env-vars env.local.json -e events/token-exchange.json"
+  },
+  "dependencies": {
+    "@aws-sdk/client-secrets-manager": "^3.750.0",
+    "axios": "^1.7.9",
+    "jsonwebtoken": "^9.0.2",
+    "jwks-rsa": "^3.1.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

@@ -3,5 +3,15 @@
   "superblocksBaseUrl": "https://app.superblocks.com",
   "embedPath": "/code-mode/embed/applications",
   "tokenEndpoint": "",
-  "tokenEndpointCredentials": "omit"
+  "tokenEndpointCredentials": "omit",
+  "auth": {
+    "enabled": false,
+    "provider": "okta",
+    "clientId": "0oaXXXXXXXXXXXXXXX",
+    "issuer": "https://dev-12345.okta.com/oauth2/default",
+    "audience": "api://default",
+    "scopes": ["openid", "profile", "email"],
+    "redirectUri": "",
+    "autoLogin": true
+  }
 }
