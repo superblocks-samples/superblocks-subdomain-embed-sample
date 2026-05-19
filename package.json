@@ -1,0 +1,10 @@
+{
+  "name": "superblocks-subdomain-embed-sample",
+  "private": true,
+  "description": "Subdomain-routed Superblocks embed shell with optional OIDC + Lambda token exchange",
+  "scripts": {
+    "start:static": "npx --yes serve public -l 8080",
+    "start:lambda": "cd lambda && npm run start:local",
+    "start": "npx --yes concurrently -k \"npm run start:static\" \"npm run start:lambda\""
+  }
+}

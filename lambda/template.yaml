@@ -1,0 +1,80 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: OIDC token exchange Lambda for Superblocks subdomain embed sample
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Timeout: 15
+    MemorySize: 256
+
+Parameters:
+  IdpProvider:
+    Type: String
+    Description: Identity provider label (okta, auth0, or keycloak) — used for logging; validation uses OIDC_ISSUER
+    Default: okta
+    AllowedValues:
+      - okta
+      - auth0
+      - keycloak
+  OidcIssuer:
+    Type: String
+    Description: OIDC issuer URL (Okta authorization server, Auth0 tenant, or Keycloak realm)
+  OidcAudience:
+    Type: String
+    Description: Expected access token audience (required for Okta default API audience and Auth0 APIs)
+    Default: ""
+  SuperblocksUrl:
+    Type: String
+    Description: Superblocks instance URL
+    Default: "https://app.superblocks.com"
+  SuperblocksTokenSecretArn:
+    Type: String
+    Description: ARN of the Secrets Manager secret containing the Superblocks embed access token
+
+Resources:
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowHeaders:
+          - authorization
+          - content-type
+        AllowMethods:
+          - OPTIONS
+          - POST
+
+  TokenExchangeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: handler.handler
+      Environment:
+        Variables:
+          IDP_PROVIDER: !Ref IdpProvider
+          OIDC_ISSUER: !Ref OidcIssuer
+          OIDC_AUDIENCE: !Ref OidcAudience
+          SUPERBLOCKS_URL: !Ref SuperblocksUrl
+          SUPERBLOCKS_TOKEN_SECRET_ARN: !Ref SuperblocksTokenSecretArn
+          SUPERBLOCKS_EMBED_ACCESS_TOKEN: ""
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Ref SuperblocksTokenSecretArn
+      Events:
+        Exchange:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /oauth2/token
+            Method: POST
+    Metadata:
+      BuildMethod: nodejs20.x
+
+Outputs:
+  AuthEndpoint:
+    Description: Set public/config.json tokenEndpoint to this URL when auth is enabled
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/oauth2/token"

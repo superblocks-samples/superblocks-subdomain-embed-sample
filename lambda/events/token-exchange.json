@@ -1,0 +1,18 @@
+{
+  "version": "2.0",
+  "routeKey": "POST /oauth2/token",
+  "rawPath": "/oauth2/token",
+  "headers": {
+    "authorization": "Bearer PASTE_ACCESS_TOKEN_HERE",
+    "content-type": "application/json"
+  },
+  "requestContext": {
+    "requestId": "local-test",
+    "http": {
+      "method": "POST",
+      "path": "/oauth2/token"
+    }
+  },
+  "isBase64Encoded": false,
+  "body": "{\"slug\":\"capex\",\"id_token\":\"PASTE_ID_TOKEN_HERE\"}"
+}

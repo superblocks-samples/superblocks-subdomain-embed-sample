@@ -347,7 +347,7 @@ aws s3api put-bucket-policy \
 
 ## Part 2: Deploy and re-deploy the app files
 
-Do this **every time** you change `public/` (including `config.json` or `apps.json`).
+Do this **every time** you change `public/` (including `config.json` or `apps.json`). If you use **OIDC + Lambda** for embed tokens, deploy the API first — **[authentication.md](authentication.md)** and **[deploy-lambda.md](deploy-lambda.md)** — then set **`tokenEndpoint`** in **`config.json`** before syncing.
 
 From the **repository root**, load **`deploy/.env`** then sync:
 
