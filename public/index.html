@@ -45,12 +45,19 @@
         }
 
         /* Embed host + iframe must fill the viewport or the app loads invisibly (0×0). */
-        #superblocks-container> :not(.loading) {
+        #superblocks-container> :not(.loading):not(.sign-in-shell) {
             flex: 1;
             width: 100%;
             height: 100%;
             min-height: 100vh;
             display: block;
+        }
+
+        #superblocks-container>.sign-in-shell {
+            flex: 1;
+            width: 100%;
+            min-height: 100vh;
+            box-sizing: border-box;
         }
 
         #superblocks-container iframe {
@@ -86,6 +93,76 @@
                 transform: rotate(360deg);
             }
         }
+
+        .sign-in-shell {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            height: 100%;
+            width: 100%;
+            padding: 24px;
+            box-sizing: border-box;
+            background: var(--sb-surface-page);
+        }
+
+        .sign-in-card {
+            background: var(--sb-surface-elevated);
+            border-radius: 8px;
+            border: 1px solid var(--sb-border);
+            padding: 40px 32px;
+            max-width: 420px;
+            width: 100%;
+            margin: 0 auto;
+            text-align: center;
+            box-sizing: border-box;
+        }
+
+        .sign-in-provider {
+            display: block;
+            font-size: 13px;
+            font-weight: 600;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+            color: var(--sb-accent);
+            margin: 0 0 10px;
+        }
+
+        .sign-in-card h1 {
+            font-size: 22px;
+            font-weight: 600;
+            color: var(--sb-text);
+            margin: 0 0 12px;
+        }
+
+        .sign-in-card p {
+            font-size: 15px;
+            color: var(--sb-text-secondary);
+            line-height: 1.5;
+            margin: 0 0 28px;
+        }
+
+        .sign-in-btn {
+            padding: 10px 28px;
+            background: var(--sb-accent);
+            color: #fff;
+            border: none;
+            border-radius: 6px;
+            font-size: 15px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: background 0.15s ease;
+        }
+
+        .sign-in-btn:hover:not(:disabled) {
+            background: var(--sb-accent-hover);
+        }
+
+        .sign-in-btn:disabled {
+            opacity: 0.7;
+            cursor: wait;
+        }
     </style>
 </head>
 
@@ -105,6 +182,70 @@
                     .replace(/</g, '&lt;')
                     .replace(/>/g, '&gt;')
                     .replace(/"/g, '&quot;');
+            }
+
+            function formatAuthProviderLabel(auth) {
+                if (!auth) {
+                    return 'your identity provider';
+                }
+                var normalized = String(auth.provider || '')
+                    .toLowerCase()
+                    .replace(/\s+/g, '');
+                if (
+                    normalized === 'keycloak' ||
+                    /\/realms\/[^/]+/.test(String(auth.issuer || '').toLowerCase())
+                ) {
+                    return 'Keycloak';
+                }
+                if (normalized === 'okta') {
+                    return 'Okta';
+                }
+                if (normalized === 'auth0') {
+                    return 'Auth0';
+                }
+                if (!normalized || normalized === 'oidc') {
+                    return 'your identity provider';
+                }
+                return normalized.charAt(0).toUpperCase() + normalized.slice(1);
+            }
+
+            function showSignInPrompt(auth, onSignIn) {
+                var providerLabel = formatAuthProviderLabel(auth);
+                var providerHtml = escapeHtml(providerLabel);
+                var signInButtonLabel = 'Sign in with ' + providerLabel;
+                var container = document.getElementById('superblocks-container');
+                container.innerHTML =
+                    '<div class="sign-in-shell">' +
+                    '<div class="sign-in-card">' +
+                    '<span class="sign-in-provider">' +
+                    providerHtml +
+                    '</span>' +
+                    '<h1>Sign in required</h1>' +
+                    '<p>Sign in with ' +
+                    providerHtml +
+                    ' to load this embedded application.</p>' +
+                    '<button type="button" class="sign-in-btn" id="sb-sign-in-btn">' +
+                    escapeHtml(signInButtonLabel) +
+                    '</button>' +
+                    '</div></div>';
+                var btn = document.getElementById('sb-sign-in-btn');
+                btn.addEventListener('click', function () {
+                    btn.disabled = true;
+                    btn.textContent = 'Redirecting…';
+                    Promise.resolve()
+                        .then(function () {
+                            return onSignIn();
+                        })
+                        .catch(function (err) {
+                            console.error('[Superblocks Embed] Sign-in redirect failed:', err);
+                            btn.disabled = false;
+                            btn.textContent = signInButtonLabel;
+                            showError(
+                                'Sign-in failed',
+                                err && err.message ? err.message : String(err),
+                            );
+                        });
+                });
             }
 
             // Same error UI pattern as superblocks-databricks-app/public/embed.html (titles/messages escaped).
@@ -644,10 +785,10 @@
                 if (h === '127.0.0.1' || h === '[::1]') {
                     console.warn(
                         '[Superblocks Embed] Prefer http://<' +
-                            defaultSlug +
-                            '>.localhost' +
-                            (portSeg || '') +
-                            '/ for embed cookies in a secure context.',
+                        defaultSlug +
+                        '>.localhost' +
+                        (portSeg || '') +
+                        '/ for embed cookies in a secure context.',
                     );
                 }
                 return { slug: defaultSlug };
@@ -712,9 +853,22 @@
                 return /ngrok-free\.app|ngrok\.io|ngrok\.app/i.test(url || '');
             }
 
-            function oidcRequestHeaders(url) {
+            function isKeycloakAuth(auth) {
+                if (!auth) {
+                    return false;
+                }
+                var normalizedProvider = String(auth.provider || '')
+                    .toLowerCase()
+                    .replace(/\s+/g, '');
+                if (normalizedProvider === 'keycloak') {
+                    return true;
+                }
+                return /\/realms\/[^/]+/.test(String(auth.issuer || '').toLowerCase());
+            }
+
+            function oidcRequestHeaders(url, forBrowser) {
                 var headers = { Accept: 'application/json' };
-                if (isNgrokHost(url)) {
+                if (!forBrowser && isNgrokHost(url)) {
                     headers['ngrok-skip-browser-warning'] = 'true';
                 }
                 return headers;
@@ -739,15 +893,15 @@
             async function fetchOidcDiscoveryDocument(authority) {
                 var base = String(authority).replace(/\/$/, '');
                 var res = await fetch(base + '/.well-known/openid-configuration', {
-                    headers: oidcRequestHeaders(base),
+                    headers: oidcRequestHeaders(base, true),
                     credentials: 'omit',
                 });
                 if (!res.ok) {
                     throw new Error(
                         'OIDC discovery failed (HTTP ' +
-                            res.status +
-                            '). Check auth.issuer and that the IdP is reachable: ' +
-                            base,
+                        res.status +
+                        '). Check auth.issuer and that the IdP is reachable: ' +
+                        base,
                     );
                 }
                 return res.json();
@@ -774,6 +928,70 @@
                 return base64UrlEncode(new Uint8Array(hash));
             }
 
+            function keycloakScopeString(auth) {
+                var scopes = auth.scopes;
+                if (Array.isArray(scopes)) {
+                    return scopes.join(' ');
+                }
+                if (scopes && String(scopes).trim()) {
+                    return String(scopes).trim();
+                }
+                return 'openid profile email';
+            }
+
+            async function startKeycloakSignInRedirect(auth, slug, parentDomain) {
+                var redirectUri = buildAuthRedirectUri(auth, slug, parentDomain || '');
+                var authority = String(auth.issuer).replace(/\/$/, '');
+                var metadata = buildKeycloakMetadata(authority);
+                var verifier = generatePkceVerifier();
+                var challenge = await pkceChallengeFromVerifier(verifier);
+                var state = generatePkceVerifier();
+                sessionStorage.setItem('sb_kc_code_verifier', verifier);
+                sessionStorage.setItem('sb_kc_oauth_state', state);
+
+                var authParams = new URLSearchParams({
+                    client_id: auth.clientId,
+                    redirect_uri: redirectUri,
+                    response_type: 'code',
+                    scope: keycloakScopeString(auth),
+                    state: state,
+                    code_challenge: challenge,
+                    code_challenge_method: 'S256',
+                });
+
+                if (isNgrokHost(authority)) {
+                    console.info(
+                        '[Superblocks Embed] Redirecting to Keycloak via ngrok; click Visit Site on the warning page if shown.',
+                    );
+                }
+                window.location.assign(metadata.authorization_endpoint + '?' + authParams.toString());
+            }
+
+            async function startIdpSignIn(auth, slug, parentDomain, config) {
+                if (isKeycloakAuth(auth)) {
+                    await startKeycloakSignInRedirect(auth, slug, parentDomain);
+                    return;
+                }
+                var oidc = await import('https://cdn.jsdelivr.net/npm/oidc-client-ts@3.1.0/+esm');
+                var redirectUri = buildAuthRedirectUri(auth, slug, parentDomain || '');
+                var oidcResolved = await resolveOidcAuthorityAndMetadata(auth);
+                var settings = {
+                    authority: oidcResolved.authority,
+                    metadata: oidcResolved.metadata,
+                    client_id: auth.clientId,
+                    redirect_uri: redirectUri,
+                    response_type: 'code',
+                    scope: keycloakScopeString(auth),
+                    automaticSilentRenew: true,
+                    loadUserInfo: true,
+                };
+                if (auth.audience) {
+                    settings.extraQueryParams = { audience: auth.audience };
+                }
+                var userManager = new oidc.UserManager(settings);
+                await userManager.signinRedirect();
+            }
+
             /**
              * Keycloak: redirect in the browser, exchange authorization code on tokenEndpoint (Lambda).
              * Avoids browser CORS to Keycloak /token (shell and IdP are different origins).
@@ -787,15 +1005,6 @@
                 if (!endpoint) {
                     throw new Error('tokenEndpoint is required when auth.enabled is true.');
                 }
-
-                var authority = String(auth.issuer).replace(/\/$/, '');
-                var metadata = buildKeycloakMetadata(authority);
-                var scopes = auth.scopes;
-                var scopeStr = Array.isArray(scopes)
-                    ? scopes.join(' ')
-                    : scopes && String(scopes).trim()
-                      ? String(scopes).trim()
-                      : 'openid profile email';
 
                 var params = new URLSearchParams(window.location.search);
                 var code = params.get('code');
@@ -853,46 +1062,24 @@
                     }
                     console.log(
                         '[Superblocks Embed] Superblocks embed JWT from Keycloak code exchange (' +
-                            sbToken.length +
-                            ' chars)',
+                        sbToken.length +
+                        ' chars)',
                     );
                     return { superblocksToken: sbToken };
                 }
 
                 if (auth.autoLogin === false) {
-                    throw new Error('Sign in required. Set auth.autoLogin to true or sign in at your IdP.');
+                    return { needsSignIn: true };
                 }
 
-                var verifier = generatePkceVerifier();
-                var challenge = await pkceChallengeFromVerifier(verifier);
-                var state = generatePkceVerifier();
-                sessionStorage.setItem('sb_kc_code_verifier', verifier);
-                sessionStorage.setItem('sb_kc_oauth_state', state);
-
-                var authParams = new URLSearchParams({
-                    client_id: auth.clientId,
-                    redirect_uri: redirectUri,
-                    response_type: 'code',
-                    scope: scopeStr,
-                    state: state,
-                    code_challenge: challenge,
-                    code_challenge_method: 'S256',
-                });
-
-                if (isNgrokHost(authority)) {
-                    console.info(
-                        '[Superblocks Embed] Redirecting to Keycloak via ngrok; click Visit Site on the warning page if shown.',
-                    );
-                }
-                window.location.assign(metadata.authorization_endpoint + '?' + authParams.toString());
+                await startKeycloakSignInRedirect(auth, slug, parentDomain);
                 return null;
             }
 
             async function resolveOidcAuthorityAndMetadata(auth) {
                 var configuredAuthority = String(auth.issuer).replace(/\/$/, '');
-                var provider = (auth.provider || 'oidc').toLowerCase();
 
-                if (provider === 'keycloak') {
+                if (isKeycloakAuth(auth)) {
                     console.log(
                         '[Superblocks Embed] Using Keycloak OIDC metadata from issuer (no .well-known fetch — avoids CORS with ngrok).',
                     );
@@ -918,10 +1105,10 @@
                     if (/failed to fetch|cors|networkerror/i.test(msg)) {
                         throw new Error(
                             'OIDC discovery blocked by CORS from ' +
-                                window.location.origin +
-                                ' to ' +
-                                configuredAuthority +
-                                '. For Keycloak set auth.provider to "keycloak". For Okta/Auth0 the IdP must allow CORS on .well-known from your embed origin.',
+                            window.location.origin +
+                            ' to ' +
+                            configuredAuthority +
+                            '. For Keycloak set auth.provider to "keycloak". For Okta/Auth0 the IdP must allow CORS on .well-known from your embed origin.',
                         );
                     }
                     throw err;
@@ -940,7 +1127,7 @@
                     throw new Error('config.auth must include clientId and issuer when enabled is true.');
                 }
 
-                if ((auth.provider || '').toLowerCase() === 'keycloak') {
+                if (isKeycloakAuth(auth)) {
                     return ensureKeycloakSessionViaBackend(auth, slug, parentDomain, config);
                 }
 
@@ -980,11 +1167,8 @@
                     loadUserInfo: true,
                 };
                 var provider = (auth.provider || 'oidc').toLowerCase();
-                if (auth.audience && provider !== 'keycloak') {
+                if (auth.audience && !isKeycloakAuth(auth)) {
                     settings.extraQueryParams = { audience: auth.audience };
-                }
-                if (isNgrokHost(canonicalAuthority)) {
-                    settings.extraHeaders = oidcRequestHeaders(canonicalAuthority);
                 }
 
                 var userManager = new UserManager(settings);
@@ -1000,9 +1184,9 @@
                     } catch (cbErr) {
                         throw new Error(
                             'OIDC sign-in callback failed: ' +
-                                (cbErr && cbErr.message ? cbErr.message : cbErr) +
-                                '. Confirm Keycloak Valid redirect URIs and Web origins include: ' +
-                                redirectUri,
+                            (cbErr && cbErr.message ? cbErr.message : cbErr) +
+                            '. Confirm Keycloak Valid redirect URIs and Web origins include: ' +
+                            redirectUri,
                         );
                     }
                 }
@@ -1010,7 +1194,7 @@
                 var user = await userManager.getUser();
                 if (!user || user.expired) {
                     if (auth.autoLogin === false) {
-                        throw new Error('Sign in required. Set auth.autoLogin to true or sign in at your IdP.');
+                        return { needsSignIn: true };
                     }
                     await userManager.signinRedirect();
                     return null;
@@ -1190,6 +1374,17 @@
                         config.parentDomain || '',
                         config,
                     );
+                    if (authResult && authResult.needsSignIn) {
+                        showSignInPrompt(config.auth, function () {
+                            return startIdpSignIn(
+                                config.auth,
+                                slug,
+                                config.parentDomain || '',
+                                config,
+                            );
+                        });
+                        return;
+                    }
                     if (authResult === null && config.auth && config.auth.enabled === true) {
                         return;
                     }
