@@ -574,6 +574,85 @@
                 return res.json();
             }
 
+            function resolveAppIdFromEntry(entry) {
+                if (typeof entry === 'string') {
+                    var sid = entry.trim();
+                    return sid || null;
+                }
+                if (entry && typeof entry === 'object') {
+                    var appId = String(entry.applicationId || entry.appId || '').trim();
+                    return appId || null;
+                }
+                return null;
+            }
+
+            /** First key in apps.json (insertion order) with a valid application id. */
+            function getFirstAppsSlug(apps) {
+                if (!apps || typeof apps !== 'object') {
+                    return null;
+                }
+                var keys = Object.keys(apps);
+                for (var i = 0; i < keys.length; i++) {
+                    if (resolveAppIdFromEntry(apps[keys[i]])) {
+                        return keys[i];
+                    }
+                }
+                return null;
+            }
+
+            /** Host has no app slug (bare localhost, apex parentDomain, loopback). */
+            function isHostWithoutAppSubdomain(hostname, parentDomain) {
+                var h = (hostname || '').toLowerCase();
+                var p = (parentDomain || '').toLowerCase();
+                if (h === 'localhost' || h === '127.0.0.1' || h === '[::1]') {
+                    return true;
+                }
+                return Boolean(p && h === p);
+            }
+
+            /**
+             * config.slugRouting: "strict" (require <slug> subdomain) or "index" (first apps.json entry on apex / bare localhost).
+             */
+            function isIndexSlugRouting(config) {
+                var mode = String((config && config.slugRouting) || 'strict')
+                    .trim()
+                    .toLowerCase();
+                return mode === 'index' || mode === 'first' || mode === 'firstapp';
+            }
+
+            function tryUseFirstAppWhenNoSubdomain(resolved, apps, hostname, parentDomain, portSeg, config) {
+                if (!resolved || !resolved.error) {
+                    return resolved;
+                }
+                if (!isIndexSlugRouting(config)) {
+                    return resolved;
+                }
+                var useDefault =
+                    resolved.error === 'apex' || isHostWithoutAppSubdomain(hostname, parentDomain);
+                if (!useDefault) {
+                    return resolved;
+                }
+                var defaultSlug = getFirstAppsSlug(apps);
+                if (!defaultSlug) {
+                    return resolved;
+                }
+                console.info(
+                    '[Superblocks Embed] No app subdomain on this host; loading first app in apps.json:',
+                    defaultSlug,
+                );
+                var h = (hostname || '').toLowerCase();
+                if (h === '127.0.0.1' || h === '[::1]') {
+                    console.warn(
+                        '[Superblocks Embed] Prefer http://<' +
+                            defaultSlug +
+                            '>.localhost' +
+                            (portSeg || '') +
+                            '/ for embed cookies in a secure context.',
+                    );
+                }
+                return { slug: defaultSlug };
+            }
+
             /**
              * OIDC redirect_uri must match the exact URL for this visit (including app slug subdomain).
              * Wildcards belong in the IdP admin console only, not in the value sent to the OIDC library.
@@ -629,11 +708,231 @@
                 );
             }
 
+            function isNgrokHost(url) {
+                return /ngrok-free\.app|ngrok\.io|ngrok\.app/i.test(url || '');
+            }
+
+            function oidcRequestHeaders(url) {
+                var headers = { Accept: 'application/json' };
+                if (isNgrokHost(url)) {
+                    headers['ngrok-skip-browser-warning'] = 'true';
+                }
+                return headers;
+            }
+
+            /**
+             * Keycloak realm URLs are predictable — avoid browser fetch of .well-known
+             * (cross-origin from the embed shell, e.g. tasks.localhost → ngrok, has no CORS).
+             */
+            function buildKeycloakMetadata(authority) {
+                var base = String(authority).replace(/\/$/, '');
+                return {
+                    issuer: base,
+                    authorization_endpoint: base + '/protocol/openid-connect/auth',
+                    token_endpoint: base + '/protocol/openid-connect/token',
+                    userinfo_endpoint: base + '/protocol/openid-connect/userinfo',
+                    end_session_endpoint: base + '/protocol/openid-connect/logout',
+                    jwks_uri: base + '/protocol/openid-connect/certs',
+                };
+            }
+
+            async function fetchOidcDiscoveryDocument(authority) {
+                var base = String(authority).replace(/\/$/, '');
+                var res = await fetch(base + '/.well-known/openid-configuration', {
+                    headers: oidcRequestHeaders(base),
+                    credentials: 'omit',
+                });
+                if (!res.ok) {
+                    throw new Error(
+                        'OIDC discovery failed (HTTP ' +
+                            res.status +
+                            '). Check auth.issuer and that the IdP is reachable: ' +
+                            base,
+                    );
+                }
+                return res.json();
+            }
+
+            function base64UrlEncode(bytes) {
+                var binary = '';
+                var len = bytes.byteLength || bytes.length;
+                for (var i = 0; i < len; i++) {
+                    binary += String.fromCharCode(bytes[i]);
+                }
+                return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+            }
+
+            function generatePkceVerifier() {
+                var bytes = new Uint8Array(32);
+                crypto.getRandomValues(bytes);
+                return base64UrlEncode(bytes);
+            }
+
+            async function pkceChallengeFromVerifier(verifier) {
+                var data = new TextEncoder().encode(verifier);
+                var hash = await crypto.subtle.digest('SHA-256', data);
+                return base64UrlEncode(new Uint8Array(hash));
+            }
+
+            /**
+             * Keycloak: redirect in the browser, exchange authorization code on tokenEndpoint (Lambda).
+             * Avoids browser CORS to Keycloak /token (shell and IdP are different origins).
+             */
+            async function ensureKeycloakSessionViaBackend(auth, slug, parentDomain, config) {
+                var redirectUri = buildAuthRedirectUri(auth, slug, parentDomain || '');
+                console.log('[Superblocks Embed] OIDC redirect_uri:', redirectUri);
+                logKeycloakRedirectUriHint(redirectUri, slug);
+
+                var endpoint = (config.tokenEndpoint || '').trim();
+                if (!endpoint) {
+                    throw new Error('tokenEndpoint is required when auth.enabled is true.');
+                }
+
+                var authority = String(auth.issuer).replace(/\/$/, '');
+                var metadata = buildKeycloakMetadata(authority);
+                var scopes = auth.scopes;
+                var scopeStr = Array.isArray(scopes)
+                    ? scopes.join(' ')
+                    : scopes && String(scopes).trim()
+                      ? String(scopes).trim()
+                      : 'openid profile email';
+
+                var params = new URLSearchParams(window.location.search);
+                var code = params.get('code');
+                if (code) {
+                    var expectedState = sessionStorage.getItem('sb_kc_oauth_state');
+                    var returnedState = params.get('state');
+                    var verifier = sessionStorage.getItem('sb_kc_code_verifier');
+                    sessionStorage.removeItem('sb_kc_oauth_state');
+                    sessionStorage.removeItem('sb_kc_code_verifier');
+
+                    if (!verifier) {
+                        throw new Error('Missing PKCE session — start sign-in again from this tab.');
+                    }
+                    if (expectedState && returnedState && expectedState !== returnedState) {
+                        throw new Error('OIDC state mismatch — sign in again.');
+                    }
+
+                    console.log(
+                        '[Superblocks Embed] POST authorization_code to tokenEndpoint (server exchanges with Keycloak — no browser CORS).',
+                    );
+                    var cred = config.tokenEndpointCredentials === 'include' ? 'include' : 'omit';
+                    var res = await fetch(endpoint, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        credentials: cred,
+                        body: JSON.stringify({
+                            slug: slug,
+                            authorization_code: code,
+                            redirect_uri: redirectUri,
+                            code_verifier: verifier,
+                            client_id: auth.clientId,
+                        }),
+                    });
+                    window.history.replaceState(
+                        {},
+                        document.title,
+                        window.location.pathname + window.location.hash,
+                    );
+                    if (!res.ok) {
+                        var errText = '';
+                        try {
+                            var errJson = await res.json();
+                            errText = errJson.message || errJson.error || JSON.stringify(errJson);
+                        } catch (e) {
+                            errText = await res.text();
+                        }
+                        throw new Error(
+                            'tokenEndpoint returned HTTP ' + res.status + (errText ? ': ' + errText : ''),
+                        );
+                    }
+                    var data = await res.json();
+                    var sbToken = extractEmbedTokenFromExchangeResponse(data);
+                    if (!sbToken) {
+                        throw new Error('tokenEndpoint response must include access_token');
+                    }
+                    console.log(
+                        '[Superblocks Embed] Superblocks embed JWT from Keycloak code exchange (' +
+                            sbToken.length +
+                            ' chars)',
+                    );
+                    return { superblocksToken: sbToken };
+                }
+
+                if (auth.autoLogin === false) {
+                    throw new Error('Sign in required. Set auth.autoLogin to true or sign in at your IdP.');
+                }
+
+                var verifier = generatePkceVerifier();
+                var challenge = await pkceChallengeFromVerifier(verifier);
+                var state = generatePkceVerifier();
+                sessionStorage.setItem('sb_kc_code_verifier', verifier);
+                sessionStorage.setItem('sb_kc_oauth_state', state);
+
+                var authParams = new URLSearchParams({
+                    client_id: auth.clientId,
+                    redirect_uri: redirectUri,
+                    response_type: 'code',
+                    scope: scopeStr,
+                    state: state,
+                    code_challenge: challenge,
+                    code_challenge_method: 'S256',
+                });
+
+                if (isNgrokHost(authority)) {
+                    console.info(
+                        '[Superblocks Embed] Redirecting to Keycloak via ngrok; click Visit Site on the warning page if shown.',
+                    );
+                }
+                window.location.assign(metadata.authorization_endpoint + '?' + authParams.toString());
+                return null;
+            }
+
+            async function resolveOidcAuthorityAndMetadata(auth) {
+                var configuredAuthority = String(auth.issuer).replace(/\/$/, '');
+                var provider = (auth.provider || 'oidc').toLowerCase();
+
+                if (provider === 'keycloak') {
+                    console.log(
+                        '[Superblocks Embed] Using Keycloak OIDC metadata from issuer (no .well-known fetch — avoids CORS with ngrok).',
+                    );
+                    return {
+                        authority: configuredAuthority,
+                        metadata: buildKeycloakMetadata(configuredAuthority),
+                    };
+                }
+
+                try {
+                    var metadata = await fetchOidcDiscoveryDocument(configuredAuthority);
+                    var canonicalAuthority = String(metadata.issuer || configuredAuthority).replace(/\/$/, '');
+                    if (configuredAuthority !== canonicalAuthority) {
+                        console.warn(
+                            '[Superblocks Embed] auth.issuer does not match OIDC discovery. Using discovery issuer:',
+                            canonicalAuthority,
+                            '— update public/config.json auth.issuer and Lambda OidcIssuer to match.',
+                        );
+                    }
+                    return { authority: canonicalAuthority, metadata: metadata };
+                } catch (err) {
+                    var msg = err && err.message ? String(err.message) : String(err);
+                    if (/failed to fetch|cors|networkerror/i.test(msg)) {
+                        throw new Error(
+                            'OIDC discovery blocked by CORS from ' +
+                                window.location.origin +
+                                ' to ' +
+                                configuredAuthority +
+                                '. For Keycloak set auth.provider to "keycloak". For Okta/Auth0 the IdP must allow CORS on .well-known from your embed origin.',
+                        );
+                    }
+                    throw err;
+                }
+            }
+
             /**
              * Optional OIDC sign-in (Okta, Auth0, Keycloak) before calling tokenEndpoint.
              * Uses oidc-client-ts loaded on demand when config.auth.enabled is true.
              */
-            async function ensureIdpSession(auth, slug, parentDomain) {
+            async function ensureIdpSession(auth, slug, parentDomain, config) {
                 if (!auth || auth.enabled !== true) {
                     return null;
                 }
@@ -641,10 +940,15 @@
                     throw new Error('config.auth must include clientId and issuer when enabled is true.');
                 }
 
+                if ((auth.provider || '').toLowerCase() === 'keycloak') {
+                    return ensureKeycloakSessionViaBackend(auth, slug, parentDomain, config);
+                }
+
                 var oidc = await import('https://cdn.jsdelivr.net/npm/oidc-client-ts@3.1.0/+esm');
                 var UserManager = oidc.UserManager;
 
                 var redirectUri = buildAuthRedirectUri(auth, slug, parentDomain || '');
+                console.log('[Superblocks Embed] OIDC redirect_uri:', redirectUri);
                 if ((auth.provider || '').toLowerCase() === 'keycloak') {
                     logKeycloakRedirectUriHint(redirectUri, slug);
                 }
@@ -655,8 +959,19 @@
                         ? String(scopes).trim()
                         : 'openid profile email';
 
+                var oidcResolved = await resolveOidcAuthorityAndMetadata(auth);
+                var canonicalAuthority = oidcResolved.authority;
+                var metadata = oidcResolved.metadata;
+
+                if (isNgrokHost(canonicalAuthority)) {
+                    console.info(
+                        '[Superblocks Embed] Keycloak is behind ngrok. Use auth.issuer with the same scheme/host as JWT iss (often http:// from discovery). Click through ngrok Visit Site if the login page looks wrong.',
+                    );
+                }
+
                 var settings = {
-                    authority: String(auth.issuer).replace(/\/$/, ''),
+                    authority: canonicalAuthority,
+                    metadata: metadata,
                     client_id: auth.clientId,
                     redirect_uri: redirectUri,
                     response_type: 'code',
@@ -668,12 +983,28 @@
                 if (auth.audience && provider !== 'keycloak') {
                     settings.extraQueryParams = { audience: auth.audience };
                 }
+                if (isNgrokHost(canonicalAuthority)) {
+                    settings.extraHeaders = oidcRequestHeaders(canonicalAuthority);
+                }
 
                 var userManager = new UserManager(settings);
                 var search = window.location.search;
                 if (search.indexOf('code=') !== -1 || search.indexOf('state=') !== -1) {
-                    await userManager.signinRedirectCallback();
-                    window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
+                    try {
+                        await userManager.signinRedirectCallback();
+                        window.history.replaceState(
+                            {},
+                            document.title,
+                            window.location.pathname + window.location.hash,
+                        );
+                    } catch (cbErr) {
+                        throw new Error(
+                            'OIDC sign-in callback failed: ' +
+                                (cbErr && cbErr.message ? cbErr.message : cbErr) +
+                                '. Confirm Keycloak Valid redirect URIs and Web origins include: ' +
+                                redirectUri,
+                        );
+                    }
                 }
 
                 var user = await userManager.getUser();
@@ -809,22 +1140,32 @@
                 var port = window.location.port;
                 var portSeg = port ? ':' + port : '';
                 var resolved;
-                if (h0 === '127.0.0.1' || h0 === '[::1]') {
+                if (h0 === 'localhost' || h0.endsWith('.localhost')) {
+                    if (h0 !== 'localhost') {
+                        console.log(
+                            '[Superblocks Embed] Local dev host (*.localhost); slug from hostname, parentDomain in config unchanged for production deploy.',
+                        );
+                    }
+                    resolved = resolveSlugLocalhost(host);
+                } else if (h0 === '127.0.0.1' || h0 === '[::1]') {
                     resolved = {
-                        error: 'localhost',
+                        error: 'apex',
                         message:
                             'Use http://<slug>.localhost' +
                             portSeg +
-                            '/ instead of the numeric loopback address so the Superblocks embed can use cookies in a secure context.',
+                            '/ instead of the numeric loopback address when possible.',
                     };
-                } else if (h0 !== 'localhost' && h0.endsWith('.localhost')) {
-                    console.log(
-                        '[Superblocks Embed] Local dev host (*.localhost); slug from hostname, parentDomain in config unchanged for production deploy.',
-                    );
-                    resolved = resolveSlugLocalhost(host);
                 } else {
                     resolved = resolveSlug(host, config.parentDomain || '');
                 }
+                resolved = tryUseFirstAppWhenNoSubdomain(
+                    resolved,
+                    apps,
+                    host,
+                    config.parentDomain || '',
+                    portSeg,
+                    config,
+                );
                 if (resolved.error) {
                     var errTitle = 'Wrong address';
                     if (resolved.error === 'localhost') {
@@ -834,29 +1175,38 @@
                     return;
                 }
                 var slug = resolved.slug;
-                var appId = apps[slug];
-                if (!appId || typeof appId !== 'string') {
+                var appId = resolveAppIdFromEntry(apps[slug]);
+                if (!appId) {
                     showNotFound(slug);
                     return;
                 }
 
                 var idpTokens = null;
+                var token = '';
                 try {
-                    idpTokens = await ensureIdpSession(
+                    var authResult = await ensureIdpSession(
                         config.auth,
                         slug,
                         config.parentDomain || '',
+                        config,
                     );
-                    if (idpTokens === null && config.auth && config.auth.enabled === true) {
+                    if (authResult === null && config.auth && config.auth.enabled === true) {
                         return;
+                    }
+                    if (authResult && authResult.superblocksToken) {
+                        token = authResult.superblocksToken;
+                    } else {
+                        idpTokens = authResult;
                     }
                 } catch (authErr) {
                     console.error('[Superblocks Embed] IdP sign-in failed:', authErr);
+                    return;
                 }
 
-                var token = '';
                 try {
-                    token = await resolveToken(config, slug, idpTokens);
+                    if (!token) {
+                        token = await resolveToken(config, slug, idpTokens);
+                    }
                 } catch (te) {
                     console.error('[Superblocks Embed] Token exchange failed:', te);
                     if (config.auth && config.auth.enabled === true) {

@@ -1,5 +1,6 @@
 {
   "parentDomain": "apps.example.com",
+  "slugRouting": "strict",
   "superblocksBaseUrl": "https://app.superblocks.com",
   "embedPath": "/code-mode/embed/applications",
   "tokenEndpoint": "",

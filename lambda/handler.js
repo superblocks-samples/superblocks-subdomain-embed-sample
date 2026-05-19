@@ -1,5 +1,10 @@
 const axios = require('axios');
-const { verifyAccessToken, decodeIdToken, buildSuperblocksUser } = require('./lib/oidc');
+const {
+  verifyAccessToken,
+  decodeIdToken,
+  buildSuperblocksUser,
+  exchangeAuthorizationCode,
+} = require('./lib/oidc');
 
 const SUPERBLOCKS_URL = process.env.SUPERBLOCKS_URL || 'https://app.superblocks.com';
 const OIDC_ISSUER = process.env.OIDC_ISSUER;
@@ -116,13 +121,6 @@ exports.handler = async (event) => {
   }
 
   const authHeader = event.headers?.authorization || event.headers?.Authorization;
-  const accessToken = parseBearerToken(authHeader);
-  if (!accessToken) {
-    return jsonResponse(401, {
-      error: 'Unauthenticated',
-      message: 'Authorization: Bearer <access_token> is required',
-    });
-  }
 
   let body;
   try {
@@ -139,7 +137,53 @@ exports.handler = async (event) => {
     });
   }
 
-  const idToken = typeof body.id_token === 'string' ? body.id_token : '';
+  let accessToken = parseBearerToken(authHeader);
+  let idToken = typeof body.id_token === 'string' ? body.id_token : '';
+
+  const authCode =
+    typeof body.authorization_code === 'string' ? body.authorization_code.trim() : '';
+  if (authCode) {
+    const redirectUri = typeof body.redirect_uri === 'string' ? body.redirect_uri.trim() : '';
+    const codeVerifier = typeof body.code_verifier === 'string' ? body.code_verifier.trim() : '';
+    const clientId =
+      (typeof body.client_id === 'string' ? body.client_id.trim() : '') ||
+      process.env.OIDC_CLIENT_ID ||
+      'embed-shell';
+    if (!redirectUri || !codeVerifier) {
+      return jsonResponse(400, {
+        error: 'Bad Request',
+        message: 'redirect_uri and code_verifier are required with authorization_code',
+      });
+    }
+    try {
+      console.log(
+        `[${timestamp}] [${requestId}] Exchanging Keycloak authorization code at IdP (server-side)`,
+      );
+      const tokens = await exchangeAuthorizationCode({
+        issuer: OIDC_ISSUER,
+        clientId,
+        code: authCode,
+        redirectUri,
+        codeVerifier,
+      });
+      accessToken = tokens.access_token;
+      if (tokens.id_token) {
+        idToken = tokens.id_token;
+      }
+    } catch (exchangeErr) {
+      console.error(`[${timestamp}] [${requestId}] IdP code exchange failed:`, exchangeErr.message);
+      return jsonResponse(403, {
+        error: 'Access denied',
+        message: exchangeErr.message || 'Authorization code exchange failed',
+      });
+    }
+  } else if (!accessToken) {
+    return jsonResponse(401, {
+      error: 'Unauthenticated',
+      message:
+        'Authorization: Bearer <access_token> is required, or send authorization_code with redirect_uri and code_verifier (Keycloak PKCE)',
+    });
+  }
 
   try {
     if (DEBUG) {

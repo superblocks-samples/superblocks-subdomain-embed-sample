@@ -101,6 +101,35 @@ Open **`http://tasks.localhost:8080/`** (replace `tasks` with a key from `public
 
 ---
 
+## Expose Keycloak with ngrok (deployed Lambda + local IdP)
+
+Use this when **AWS Lambda** must reach Keycloak on your laptop. The **browser shell** still runs at **`http://<slug>.localhost:8080/`**; only the IdP issuer moves to ngrok.
+
+1. Start Keycloak (step 1) and ngrok:
+
+   ```bash
+   ngrok http 8180
+   ```
+
+2. Copy the **https** forwarding URL (e.g. `https://xxxx.ngrok-free.app`).
+
+3. Fetch discovery and set **`auth.issuer`** to the exact **`issuer`** field (Keycloak often returns **`http://`**, not **`https://`**):
+
+   ```bash
+   curl -sS "https://xxxx.ngrok-free.app/realms/embed/.well-known/openid-configuration" \
+     -H "ngrok-skip-browser-warning: true" | jq -r .issuer
+   ```
+
+   Example result: `http://xxxx.ngrok-free.app/realms/embed` — use that string in **`public/config.json`** and Lambda **`OidcIssuer`** (must match the access token **`iss`** claim).
+
+4. On client **`embed-shell`**, set **Valid redirect URIs** to the **shell** host (e.g. `http://tasks.localhost:8080/*`). **Web origins** are optional for this sample: the shell exchanges the authorization code on **tokenEndpoint** (Lambda), not in the browser against Keycloak `/token`.
+
+5. Set **`tokenEndpoint`** to your deployed API Gateway URL. Set Lambda **`OIDC_AUDIENCE`** to **`account`** (or empty), not the client id.
+
+6. If the login page is an **ngrok warning** instead of Keycloak, click **Visit Site** once, or use a paid ngrok plan without the browser warning.
+
+---
+
 ## Stop Keycloak
 
 ```bash
@@ -111,6 +140,10 @@ docker stop keycloak-embed && docker rm keycloak-embed
 
 ## Troubleshooting
 
+| Sign-in shows ngrok warning / broken page | Use **`auth.issuer`** = discovery **`issuer`** (`http://…`); click through ngrok interstitial once. |
+| CORS on `.well-known` or discovery | Expected if the shell fetched discovery cross-origin; use **`auth.provider": "keycloak"`** (shell builds metadata from issuer, no fetch). |
+| CORS on `/protocol/openid-connect/token` | Use current shell + Lambda (code exchange on tokenEndpoint). Hard-refresh; you should see `authorization_code` in the POST body, not a browser call to Keycloak `/token`. |
+| Token exchange 403 / issuer errors | **`auth.issuer`**, Lambda **`OidcIssuer`**, and JWT **`iss`** must be identical (decode access token at [jwt.io](https://jwt.io)). |
 | Symptom | Check |
 | ------- | ----- |
 | `invalid_redirect_uri` | Open the browser console on `http://<slug>.localhost:8080/` — the shell logs the exact `redirect_uri` to register. Add **`http://<slug>.localhost:8080/*`** and **`http://<slug>.localhost:8080/`** for that slug in **embed-shell → Valid redirect URIs**. Do **not** rely on `http://*.localhost:8080/*`; Keycloak will reject it. Use **`http://tasks.localhost:8080/`** in the address bar, not bare `http://localhost:8080/`. |
